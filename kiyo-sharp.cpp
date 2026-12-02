@@ -13,6 +13,7 @@
  *                            --roi grids only that part of the picture (fractions 0 to 1).
  *                            `kiyoctl straight` reads this to see if the lens sits straight.
  *   kiyo-sharp --check       say whether desktop apps may use the camera (never opens it)
+ *   kiyo-sharp --list        the cameras Media Foundation sees: vid:pid and name (never opens one)
  *
  * Same output as the Mac version. In-box Media Foundation only.
  *
@@ -129,11 +130,39 @@ static IMFMediaSource *find_device(const char *pick) {
             CoTaskMemFree(name);
         }
     }
-    if (hit >= 0) devs[hit]->ActivateObject(IID_PPV_ARGS(&src));
+    if (hit >= 0) {
+        HRESULT hr = devs[hit]->ActivateObject(IID_PPV_ARGS(&src));
+        if (FAILED(hr)) fprintf(stderr, "kiyo-sharp: cannot open the camera (0x%08lx)\n", (unsigned long)hr);
+    }
     for (UINT32 i = 0; i < n; i++) devs[i]->Release();
     CoTaskMemFree(devs);
     a->Release();
     return src;
+}
+
+/* Every camera Media Foundation lists, as vid:pid and name. Opens nothing. */
+static int list_devices(void) {
+    IMFAttributes *a = NULL;
+    IMFActivate **devs = NULL;
+    UINT32 n = 0;
+    if (FAILED(MFCreateAttributes(&a, 1))) return 1;
+    a->SetGUID(MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE, MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_GUID);
+    if (FAILED(MFEnumDeviceSources(a, &devs, &n))) { a->Release(); return 1; }
+    for (UINT32 i = 0; i < n; i++) {
+        WCHAR *link = NULL, *name = NULL;
+        UINT32 len = 0;
+        unsigned v = 0, p = 0;
+        if (SUCCEEDED(devs[i]->GetAllocatedString(MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_SYMBOLIC_LINK, &link, &len))) parse_ids(link, &v, &p);
+        devs[i]->GetAllocatedString(MF_DEVSOURCE_ATTRIBUTE_FRIENDLY_NAME, &name, &len);
+        printf("%u  %04x:%04x  %ls\n", i, v, p, name ? name : L"?");
+        CoTaskMemFree(link);
+        CoTaskMemFree(name);
+        devs[i]->Release();
+    }
+    if (!n) printf("no cameras\n");
+    CoTaskMemFree(devs);
+    a->Release();
+    return 0;
 }
 
 /* Windows' camera privacy switch, as desktop apps see it. Read from the registry: opens nothing. */
@@ -263,7 +292,7 @@ int main(int argc, char **argv) {
         pick = a < argc ? argv[a] : NULL;
     }
     if (FAILED(CoInitializeEx(NULL, COINIT_MULTITHREADED)) || FAILED(MFStartup(MF_VERSION))) { fprintf(stderr, "kiyo-sharp: cannot start Media Foundation\n"); return 1; }
-    int rc = run(pick, grid, grid_s);
+    int rc = (pick && !strcmp(pick, "--list")) ? list_devices() : run(pick, grid, grid_s);
     MFShutdown();
     return rc;
 }
