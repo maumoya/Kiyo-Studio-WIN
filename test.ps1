@@ -1,6 +1,7 @@
 # Live test on a plugged-in camera: the same checks as test.sh on the Mac.
 # Saves the settings first and puts them back at the end.
 $K = Join-Path $PSScriptRoot 'kiyoctl.exe'
+# PowerShell names ignore case: $T is the temp profile, never reuse $t.
 $T = [IO.Path]::GetTempFileName()
 $script:fail = 0
 function ok($name, $got, $want) {
@@ -24,8 +25,8 @@ try {
   if ($LASTEXITCODE -eq 0) {
     $f = & $K get focus-abs; $af = & $K get auto-focus
     $c = (($json -join "`n") | ConvertFrom-Json).controls.'focus-abs'
-    $t = [math]::Floor(($c.min + $c.max) / 2)
-    & $K focus $t > $null;                        ok 'focus lands on target' (& $K get focus-abs) $t
+    $target = [math]::Floor(($c.min + $c.max) / 2)
+    & $K focus $target > $null;                     ok 'focus lands on target' (& $K get focus-abs) $target
     ok 'focus turned auto focus off' (& $K get auto-focus) 0
     if ("$af" -eq '1') { & $K focus auto }
   }
