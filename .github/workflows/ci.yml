@@ -1,0 +1,26 @@
+name: build
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: build (warnings are errors)
+        shell: cmd
+        run: build.cmd
+      - name: smoke test (no camera on the runner)
+        shell: pwsh
+        run: |
+          $h = ./kiyoctl.exe --help | Out-String
+          if ($h -notmatch 'kiyoctl list') { throw 'help text missing' }
+          ./kiyoctl.exe --version
+          ./kiyoctl.exe list; if ($LASTEXITCODE -ne 1) { throw "list without a camera should exit 1, got $LASTEXITCODE" }
+          ./kiyoctl.exe pantilt 2>$null; if ($LASTEXITCODE -ne 2) { throw "pantilt should exit 2, got $LASTEXITCODE" }
+          ./kiyo-sharp.exe --grid 1 --roi 2,0,1,1 2>$null; if ($LASTEXITCODE -ne 2) { throw "bad --roi should exit 2" }
+          exit 0

@@ -1,0 +1,20 @@
+@echo off
+rem Build kiyoctl.exe and kiyo-sharp.exe with the Visual Studio C++ build tools (cl).
+rem Run from a Developer Command Prompt, or this finds vcvars64.bat itself.
+setlocal
+where cl >nul 2>nul && goto build
+set "VSWHERE=%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe"
+for /f "usebackq delims=" %%i in (`"%VSWHERE%" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VS=%%i"
+if not defined VS goto novs
+call "%VS%\VC\Auxiliary\Build\vcvars64.bat" >nul
+:build
+cd /d "%~dp0"
+set FLAGS=/nologo /W4 /WX /O2 /EHsc /MT
+cl %FLAGS% kiyoctl.cpp /Fe:kiyoctl.exe || exit /b 1
+cl %FLAGS% kiyo-sharp.cpp /Fe:kiyo-sharp.exe || exit /b 1
+del /q *.obj 2>nul
+echo built kiyoctl.exe and kiyo-sharp.exe
+exit /b 0
+:novs
+echo build: no Visual Studio C++ build tools found
+exit /b 1
