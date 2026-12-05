@@ -18,6 +18,9 @@ jobs:
       - name: build (warnings are errors)
         shell: cmd
         run: build.cmd
+      - name: glare test (sharpness scores on a drawn scene)
+        shell: pwsh
+        run: ./test_sharp.exe; if ($LASTEXITCODE -ne 0) { throw "test_sharp failed" }
       - name: smoke test (no camera on the runner)
         shell: pwsh
         run: |

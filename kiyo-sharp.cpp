@@ -2,7 +2,8 @@
  * kiyo-sharp for Windows - print how sharp a camera's picture is right now (bigger = sharper).
  *
  * `kiyoctl autofocus` runs this at each focus stop and keeps the sharpest one.
- * It reads a few frames and measures edge strength in the middle of the picture.
+ * It reads a few frames and measures edge strength in the middle of the picture, leaving out glare
+ * (blown-out spots: lamps, windows, reflections), whose rim does not follow focus. See sharp.h.
  * Frames stay in memory: nothing is saved, nothing leaves the machine.
  *
  *   kiyo-sharp [vid:pid]     print one number
@@ -39,51 +40,9 @@
 #pragma comment(lib, "ole32.lib")
 #pragma comment(lib, "advapi32.lib")
 
-typedef unsigned char u8;
+#include "sharp.h"
 
-/* Mean squared Laplacian over the middle half of the picture, on the luma plane. */
-static double sharpness_of(const u8 *base, long w, long h, long row) {
-    double sum = 0;
-    long n = 0;
-    if (base && w > 16 && h > 16)
-        for (long y = h / 4; y < h * 3 / 4; y += 2) {
-            const u8 *p = base + y * row;
-            for (long x = w / 4; x < w * 3 / 4; x += 2) {
-                int lap = 4 * p[x] - p[x - 1] - p[x + 1] - p[x - row] - p[x + row];
-                sum += (double)lap * lap;
-                n++;
-            }
-        }
-    return n ? sum / n : -1;
-}
-
-/* Sharpness of each zone of a 3x3 grid: the 99th percentile of |Laplacian|, capped at 255. */
-static double roi[4] = {0, 0, 1, 1};
-static int grid_of(const u8 *base, long w, long h, long row, int out[9]) {
-    long L = (long)(w * roi[0]), T = (long)(h * roi[1]), R = (long)(w * roi[2]), B = (long)(h * roi[3]);
-    long rw = R - L, rh = B - T;
-    int ok = base && rw > 60 && rh > 60;
-    for (int j = 0; ok && j < 3; j++)
-        for (int i = 0; i < 3; i++) {
-            long x0 = L + rw * i / 3 + rw / 50 + 1, x1 = L + rw * (i + 1) / 3 - rw / 50 - 1;
-            long y0 = T + rh * j / 3 + rh / 50 + 1, y1 = T + rh * (j + 1) / 3 - rh / 50 - 1;
-            unsigned hist[256] = {0};
-            long cnt = 0;
-            for (long y = y0; y < y1; y++) {
-                const u8 *p = base + y * row;
-                for (long x = x0; x < x1; x++) {
-                    int e = abs(4 * p[x] - p[x - 1] - p[x + 1] - p[x - row] - p[x + row]);
-                    hist[e > 255 ? 255 : e]++;
-                    cnt++;
-                }
-            }
-            long acc = 0;
-            int e = 255;
-            for (; e > 0; e--) { acc += hist[e]; if (acc >= cnt / 100) break; }
-            out[j * 3 + i] = e;
-        }
-    return ok;
-}
+static double roi[4] = {0, 0, 1, 1}; /* --roi */
 
 /* Milliseconds since 1970: the same clock kiyoctl uses. */
 static double now_ms(void) {
@@ -248,7 +207,7 @@ static int run(const char *pick, int grid, double grid_s) {
                 if (grid) {
                     double t = now_ms();
                     int z[9];
-                    if (seen > 6 && t - last >= 500 && grid_of(base, (long)w, (long)h, (long)pitch, z)) {
+                    if (seen > 6 && t - last >= 500 && grid_of(base, (long)w, (long)h, (long)pitch, roi, z)) {
                         last = t;
                         printf("%.0f %d %d %d %d %d %d %d %d %d\n", t, z[0], z[1], z[2], z[3], z[4], z[5], z[6], z[7], z[8]);
                         if (fflush(stdout) != 0 || ferror(stdout)) stop = 0; /* the reader went away: stop */

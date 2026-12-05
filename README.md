@@ -40,6 +40,15 @@ Status: Phase 1 (kiyoctl). The virtual camera with effects (Mac: the Kiyo Pro ca
 
 Not affiliated with or endorsed by Razer Inc. It never touches the camera's firmware.
 
+## What is new in Kiyo Studio
+
+| Version | What you get |
+|---|---|
+| Unreleased | **Glare-aware autofocus**: `kiyo-sharp` leaves out blown-out spots (lamps, windows, a ring light's reflection) and the 2 pixels around them, so autofocus and `straight` lock on your subject, not the glare. On a drawn scene with glare, the old score peaked on the glare; the new one peaks on the subject, 55x above the glare stop (`test_sharp.exe`, in CI) |
+| 0.4.0 | First Windows version: `list`, `show`, `get`, `set`, `focus`, `straight`, `autofocus`, `preset`, `save`, `load`, `watch`; signed release zip with SLSA provenance; parsers fuzzed |
+
+Full details: [CHANGELOG.md](CHANGELOG.md).
+
 ## FAQ: Razer Kiyo on Windows
 
 **Do I need Razer Synapse?**
@@ -171,6 +180,8 @@ ceiling or a bright window in a corner reads as soft and makes `straight` fail (
 `kiyoctl autofocus` sweeps the focus range in a coarse pass, then a fine pass around the best stop, lands on
 the sharpest value with the homing move, checks it and locks it (auto focus off). It measures sharpness with
 `kiyo-sharp.exe`, which grabs a few frames through Media Foundation. Frames stay in memory; nothing is saved or sent.
+Glare is left out of the score: blown-out spots (luma 235 or more) and the 2 pixels around them, because their
+rim stays sharp at every focus and used to pull autofocus onto the glare. If glare fills nearly the whole picture, every point counts again.
 Or pass your own command that prints one number (bigger = sharper): `kiyoctl autofocus --score "my-sharpness.exe"`.
 
 ## Filming a screen
