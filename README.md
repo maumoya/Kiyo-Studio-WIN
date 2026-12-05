@@ -44,7 +44,7 @@ Not affiliated with or endorsed by Razer Inc. It never touches the camera's firm
 
 | Version | What you get |
 |---|---|
-| Unreleased | **Glare-aware autofocus**: `kiyo-sharp` leaves out blown-out spots (lamps, windows, a ring light's reflection) and the 2 pixels around them, so autofocus and `straight` lock on your subject, not the glare. On a drawn scene with glare, the old score peaked on the glare; the new one peaks on the subject, 55x above the glare stop (`test_sharp.exe`, in CI) |
+| Unreleased | **Glare-aware autofocus**: `kiyo-sharp` leaves out blown-out spots (lamps, windows, a ring light's reflection) and the 2 pixels around them, so autofocus and `straight` lock on your subject, not the glare. On a drawn scene with glare, the old score peaked on the glare; the new one peaks on the subject, 55x above the glare stop (`test_sharp.exe`, in CI). Live on the MSI with the ring light on: 2 of 3 landings, the same as before (no regression) |
 | 0.4.0 | First Windows version: `list`, `show`, `get`, `set`, `focus`, `straight`, `autofocus`, `preset`, `save`, `load`, `watch`; signed release zip with SLSA provenance; parsers fuzzed |
 
 Full details: [CHANGELOG.md](CHANGELOG.md).

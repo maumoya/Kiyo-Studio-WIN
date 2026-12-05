@@ -8,6 +8,8 @@
   covers nearly all of the middle of the picture, every point counts, as before.
 - Scores moved to `sharp.h`; new `test_sharp.exe` (built by `build.cmd`, run in CI) sweeps a drawn scene with
   a subject at stop 2 and glare at stop 6: the old score peaked at 6 (the glare), the new one at 2, 55x above stop 6.
+- Live check on the MSI (Razer Kiyo, ring light on, 3 runs each): old and new both landed 2 of 3 (focus 187-194,
+  about 60 s each); the run that missed was a moving scene on both sides. No live gain shown yet, no regression.
 
 ## 0.4.0 - 2026-12-05
 
