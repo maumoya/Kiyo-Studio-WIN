@@ -26,4 +26,5 @@ Only the latest version on `main` is supported.
 
 Releases are built by GitHub Actions from a version tag (`.github/workflows/release.yml`) and come with a
 signed SLSA provenance file. Every action is pinned to a full commit SHA; Dependabot keeps them current.
-CodeQL scans the C++ source and the workflows on every pull request, and OpenSSF Scorecard runs weekly.
+CodeQL scans the C++ source and the workflows on every pull request, ClusterFuzzLite fuzzes the text parsers
+(`parse.h`: device ids, `--roi`, profile lines) with AddressSanitizer, and OpenSSF Scorecard runs weekly.

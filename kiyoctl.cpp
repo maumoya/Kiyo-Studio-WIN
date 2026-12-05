@@ -22,6 +22,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <wchar.h>
+#include "parse.h"
 
 #pragma comment(lib, "strmiids.lib")
 #pragma comment(lib, "ole32.lib")
@@ -81,16 +82,8 @@ typedef struct {
 
 /* ---------- finding cameras ---------- */
 
-/* vid_XXXX&pid_YYYY out of a device path or symbolic link. 0 when it is not a USB device. */
-static int parse_ids(const wchar_t *path, int *vid, int *pid) {
-    wchar_t low[1024];
-    size_t i = 0;
-    for (; path[i] && i < 1023; i++) low[i] = (wchar_t)towlower(path[i]);
-    low[i] = 0;
-    const wchar_t *v = wcsstr(low, L"vid_"), *p = wcsstr(low, L"pid_");
-    if (!v || !p) return 0;
-    return swscanf(v + 4, L"%4x", (unsigned *)vid) == 1 && swscanf(p + 4, L"%4x", (unsigned *)pid) == 1;
-}
+/* vid_XXXX&pid_YYYY out of a device path (parse.h, fuzzed in fuzz/). 0 when it is not a USB device. */
+static int parse_ids(const wchar_t *path, int *vid, int *pid) { return kiyo_parse_ids(path, vid, pid); }
 
 static int find_cameras(Camera *out, int max) {
     int n = 0;
@@ -745,15 +738,14 @@ static int cmd_load(const Camera *cam, const char *arg) {
     int n = 0, skipped = 0;
     long focus = -1;
     while (fgets(line, sizeof line, f)) {
-        char *eq = strchr(line, '=');
-        if (line[0] == '#' || !eq) continue;
-        *eq = 0;
-        long v = strtol(eq + 1, NULL, 10);
-        if (!strncmp(line, "straight-", 9) || !strncmp(line, "zoom-preset-", 12)) continue; /* not camera controls */
-        if (!strcmp(line, "pan-tilt")) { skipped++; continue; } /* not in the Windows version yet */
-        if (!find_control(line)) { skipped++; continue; }
-        if (!strcmp(line, "focus-abs")) { focus = v; continue; } /* done last, with the slack-free move */
-        if (set(cam, line, v, 1)) n++; else skipped++;        /* a value governed by an auto switch is refused: fine */
+        char *key;
+        long v;
+        if (!kiyo_profile_line(line, &key, &v)) continue; /* parse.h, fuzzed in fuzz/ */
+        if (!strncmp(key, "straight-", 9) || !strncmp(key, "zoom-preset-", 12)) continue; /* not camera controls */
+        if (!strcmp(key, "pan-tilt")) { skipped++; continue; } /* not in the Windows version yet */
+        if (!find_control(key)) { skipped++; continue; }
+        if (!strcmp(key, "focus-abs")) { focus = v; continue; } /* done last, with the slack-free move */
+        if (set(cam, key, v, 1)) n++; else skipped++;       /* a value governed by an auto switch is refused: fine */
     }
     fclose(f);
     long af = 1, flo, fhi;
