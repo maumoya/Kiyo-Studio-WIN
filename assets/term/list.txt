@@ -1,0 +1,3 @@
+> kiyoctl list
+0  1532:0e03  USB Video Device
+1  5986:2127  HD Camera

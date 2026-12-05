@@ -40,6 +40,22 @@ Status: Phase 1 (kiyoctl). The virtual camera with effects (Mac: the Kiyo Pro ca
 
 Not affiliated with or endorsed by Razer Inc. It never touches the camera's firmware.
 
+## What kiyoctl looks like
+
+Real output, not a mockup: `kiyoctl.exe` on a Razer Kiyo on Windows 11 (the MSI test PC), 2026-12-05. The pictures are
+drawn from the saved text by `assets/make-term.py`; the text is as kiyoctl printed it (the help notes at the end
+of the `show` lines are left out to fit). The Windows version has no app window yet: the Kiyo Studio app and the
+virtual camera are Phase 2.
+
+| `kiyoctl list`: the Kiyo and a second webcam | `kiyoctl straight --check`: lens sits crooked |
+|---|---|
+| <img src="assets/term-list.svg" alt="kiyoctl list on Windows: 0 1532:0e03 USB Video Device (the Razer Kiyo), 1 5986:2127 HD Camera" width="100%"> | <img src="assets/term-straight-check.svg" alt="kiyoctl straight --check on Windows: 3x3 sharpness grid 41 69 8, 82 88 83, 196 187 194, min 8 max 196, uneven, top side soft; lens crooked at focus 187, in the tilt zone" width="100%"> |
+
+<p align="center">
+  <img src="assets/term-show.svg" alt="kiyoctl show on Windows for the Razer Kiyo (1532:0e03): 15 controls with value, min, max and default, including focus-abs 187 of 0 to 255, zoom-abs 100 of 100 to 140, white-balance-temp 4000 of 2000 to 7500 and power-line-frequency 2 (60 Hz)" width="100%">
+  <br><sub>Real output: <code>kiyoctl show</code>, every control the Kiyo has on Windows, with its range and default.</sub>
+</p>
+
 ## What is new in Kiyo Studio
 
 | Version | What you get |
@@ -79,6 +95,9 @@ Not yet: that is Phase 2. On a Mac it is Kiyo Studio's Kiyo Pro camera.
 Open source (MIT), two C++ files, no admin rights, no network, no data collected, never touches firmware.
 
 ## Install
+
+Read [TERMS.md](TERMS.md) first: it says what kiyoctl does and does not do (no selling, no data
+collected, never goes online), that it comes with no warranty, and how to remove everything.
 
 You need the Visual Studio C++ build tools (the free Build Tools for Visual Studio, "Desktop development with C++").
 
