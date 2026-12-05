@@ -83,7 +83,8 @@ build.cmd          :: makes kiyoctl.exe and kiyo-sharp.exe (warnings are errors)
 `PATH`, or run `.\kiyoctl.exe` from it. No installer and no admin rights.
 
 Release zips (`kiyoctl-vX.Y.Z-windows.zip`) are built in CI from a version tag and come with a signed SLSA
-provenance file; check one with [slsa-verifier](https://github.com/slsa-framework/slsa-verifier) before you use it.
+provenance file (`.intoto.jsonl`); check a zip before you use it with
+`gh attestation verify kiyoctl-vX.Y.Z-windows.zip -R maumoya/Kiyo-Studio-WIN`.
 
 ### Uninstall everything
 

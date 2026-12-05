@@ -30,6 +30,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <wchar.h>
+#include "parse.h"
 
 #pragma comment(lib, "mfplat.lib")
 #pragma comment(lib, "mf.lib")
@@ -283,10 +284,7 @@ int main(int argc, char **argv) {
         int a = 2;
         if (a < argc && !strchr(argv[a], ':') && strncmp(argv[a], "--", 2)) grid_s = atof(argv[a++]);
         if (a + 1 < argc && !strcmp(argv[a], "--roi")) {
-            double r[4];
-            if (sscanf(argv[a + 1], "%lf,%lf,%lf,%lf", &r[0], &r[1], &r[2], &r[3]) == 4 && r[0] >= 0 && r[1] >= 0 && r[2] <= 1 && r[3] <= 1 && r[0] < r[2] && r[1] < r[3])
-                memcpy(roi, r, sizeof roi);
-            else { fprintf(stderr, "kiyo-sharp: --roi takes left,top,right,bottom as fractions 0 to 1\n"); return 2; }
+            if (!kiyo_parse_roi(argv[a + 1], roi)) { fprintf(stderr, "kiyo-sharp: --roi takes left,top,right,bottom as fractions 0 to 1\n"); return 2; }
             a += 2;
         }
         pick = a < argc ? argv[a] : NULL;

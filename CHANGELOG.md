@@ -1,6 +1,11 @@
 # Changelog
 
-## Unreleased
+## 0.4.0 - 2026-12-05
+
+- Fuzzing: the text parsers (device ids, `--roi`, profile lines) moved to `parse.h` and are fuzzed by
+  ClusterFuzzLite with AddressSanitizer on every pull request and on main.
+- Release provenance is signed with GitHub's pinned `attest-build-provenance` (was: the SLSA generator by tag);
+  check a zip with `gh attestation verify`.
 
 - README rebuilt to match the Mac version: FAQ, install, uninstall, use, focus motor, straight focus,
   autofocus, filming a screen, troubleshooting, what it cannot do, how it works, tested, results (measured
