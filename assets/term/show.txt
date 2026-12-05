@@ -1,0 +1,17 @@
+> kiyoctl show
+USB Video Device (1532:0e03)
+control                       value      min      max  default
+auto-exposure-mode                8        -        -        8
+exposure-time-abs                 5        5     2500      156
+auto-focus                        0        0        1        1
+focus-abs                       187        0      255        0
+zoom-abs                        100      100      140      100
+auto-white-balance-temp           1        0        1        1
+white-balance-temp             4000     2000     7500     4000
+backlight-compensation            1        0        1        0
+brightness                      128        0      255      128
+contrast                        128        0      255      128
+gain                              0        0      255        0
+power-line-frequency              2        1        2        2
+saturation                      128        0      255      128
+sharpness                       128        0      255      128

@@ -1,0 +1,3 @@
+> kiyoctl straight --check
+grid  41  69   8 |  82  88  83 | 196 187 194   min 8 max 196  uneven (top side soft)
+lens crooked (focus 187, in the tilt zone)
