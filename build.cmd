@@ -12,8 +12,9 @@ cd /d "%~dp0"
 set FLAGS=/nologo /W4 /WX /O2 /EHsc /MT
 cl %FLAGS% kiyoctl.cpp /Fe:kiyoctl.exe || exit /b 1
 cl %FLAGS% kiyo-sharp.cpp /Fe:kiyo-sharp.exe || exit /b 1
+cl %FLAGS% test_sharp.cpp /Fe:test_sharp.exe || exit /b 1
 del /q *.obj 2>nul
-echo built kiyoctl.exe and kiyo-sharp.exe
+echo built kiyoctl.exe, kiyo-sharp.exe and test_sharp.exe
 exit /b 0
 :novs
 echo build: no Visual Studio C++ build tools found
