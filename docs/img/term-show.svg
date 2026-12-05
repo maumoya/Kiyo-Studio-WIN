@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="587" height="403" viewBox="0 0 587 403" role="img" aria-label="Real kiyoctl output on Windows: kiyoctl show">
+<rect width="587" height="403" rx="10" fill="#1B1240"/>
+<rect width="587" height="32" rx="10" fill="#1E1B3A"/><rect y="22" width="587" height="10" fill="#1E1B3A"/>
+<text x="18" y="21" fill="#9A90C8" font-size="12" font-family="Segoe UI, Helvetica, Arial, sans-serif">Command Prompt, Windows 11, Razer Kiyo (real output)</text>
+<text x="18" y="54" fill="#C9B8FF" font-size="14" xml:space="preserve" font-family="Consolas, ui-monospace, Menlo, monospace">&gt; kiyoctl show</text>
+<text x="18" y="74" fill="#D8D2F5" font-size="14" xml:space="preserve" font-family="Consolas, ui-monospace, Menlo, monospace">USB Video Device (1532:0e03)</text>
+<text x="18" y="94" fill="#D8D2F5" font-size="14" xml:space="preserve" font-family="Consolas, ui-monospace, Menlo, monospace">control                       value      min      max  default</text>
+<text x="18" y="114" fill="#D8D2F5" font-size="14" xml:space="preserve" font-family="Consolas, ui-monospace, Menlo, monospace">auto-exposure-mode                8        -        -        8</text>
+<text x="18" y="134" fill="#D8D2F5" font-size="14" xml:space="preserve" font-family="Consolas, ui-monospace, Menlo, monospace">exposure-time-abs                 5        5     2500      156</text>
+<text x="18" y="154" fill="#D8D2F5" font-size="14" xml:space="preserve" font-family="Consolas, ui-monospace, Menlo, monospace">auto-focus                        0        0        1        1</text>
+<text x="18" y="174" fill="#D8D2F5" font-size="14" xml:space="preserve" font-family="Consolas, ui-monospace, Menlo, monospace">focus-abs                       187        0      255        0</text>
+<text x="18" y="194" fill="#D8D2F5" font-size="14" xml:space="preserve" font-family="Consolas, ui-monospace, Menlo, monospace">zoom-abs                        100      100      140      100</text>
+<text x="18" y="214" fill="#D8D2F5" font-size="14" xml:space="preserve" font-family="Consolas, ui-monospace, Menlo, monospace">auto-white-balance-temp           1        0        1        1</text>
+<text x="18" y="234" fill="#D8D2F5" font-size="14" xml:space="preserve" font-family="Consolas, ui-monospace, Menlo, monospace">white-balance-temp             4000     2000     7500     4000</text>
+<text x="18" y="254" fill="#D8D2F5" font-size="14" xml:space="preserve" font-family="Consolas, ui-monospace, Menlo, monospace">backlight-compensation            1        0        1        0</text>
+<text x="18" y="274" fill="#D8D2F5" font-size="14" xml:space="preserve" font-family="Consolas, ui-monospace, Menlo, monospace">brightness                      128        0      255      128</text>
+<text x="18" y="294" fill="#D8D2F5" font-size="14" xml:space="preserve" font-family="Consolas, ui-monospace, Menlo, monospace">contrast                        128        0      255      128</text>
+<text x="18" y="314" fill="#D8D2F5" font-size="14" xml:space="preserve" font-family="Consolas, ui-monospace, Menlo, monospace">gain                              0        0      255        0</text>
+<text x="18" y="334" fill="#D8D2F5" font-size="14" xml:space="preserve" font-family="Consolas, ui-monospace, Menlo, monospace">power-line-frequency              2        1        2        2</text>
+<text x="18" y="354" fill="#D8D2F5" font-size="14" xml:space="preserve" font-family="Consolas, ui-monospace, Menlo, monospace">saturation                      128        0      255      128</text>
+<text x="18" y="374" fill="#D8D2F5" font-size="14" xml:space="preserve" font-family="Consolas, ui-monospace, Menlo, monospace">sharpness                       128        0      255      128</text>
+</svg>

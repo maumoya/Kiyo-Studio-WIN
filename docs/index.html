@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>kiyoctl for Windows: Razer Kiyo camera settings on Windows 11</title>
+<meta name="description" content="Free, open-source Razer Kiyo camera settings for Windows 11: focus, exposure, white balance and zoom, a fix for the Kiyo's blurry focus and an autofocus that locks. No driver, no admin rights, no Razer Synapse.">
+<link rel="canonical" href="https://maumoya.github.io/Kiyo-Studio-WIN/">
+<meta property="og:type" content="website">
+<meta property="og:title" content="kiyoctl for Windows: Razer Kiyo camera settings on Windows 11">
+<meta property="og:description" content="Focus, exposure, white balance and zoom for the Razer Kiyo on Windows 11. Free, MIT, no data collected.">
+<meta property="og:url" content="https://maumoya.github.io/Kiyo-Studio-WIN/">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#000000">
+<style>
+:root{--bg:#000;--panel:#0d0d0d;--line:#222;--ink:#fff;--mute:#bbb;--brand:#4ade2f;--brand2:#28aadc}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth}
+body{margin:0;background:var(--bg);color:var(--mute);font:18px/1.65 Roboto,"Helvetica Neue",-apple-system,BlinkMacSystemFont,Arial,sans-serif}
+main{max-width:1100px;margin:0 auto;padding:0 24px 72px}
+a{color:var(--brand);text-decoration:none}a:hover{text-decoration:underline}
+.top{position:sticky;top:0;z-index:5;background:rgba(0,0,0,.92);border-bottom:1px solid var(--line);backdrop-filter:blur(6px)}
+.top div{max-width:1100px;margin:0 auto;padding:12px 24px;display:flex;gap:22px;align-items:center}
+.top b{color:var(--ink);letter-spacing:.12em;text-transform:uppercase;font-size:15px;margin-right:auto}
+.top b i{color:var(--brand);font-style:normal}
+.top a{color:var(--mute);font-size:14px;text-transform:uppercase;letter-spacing:.08em}.top a:hover{color:var(--brand);text-decoration:none}
+header{padding:96px 0 64px;text-align:center;background:radial-gradient(ellipse at 50% 0,rgba(74,222,47,.16),transparent 60%)}
+h1,h2,h3{font-family:"Titillium Web","Helvetica Neue",Arial,sans-serif;color:var(--ink);text-transform:uppercase;letter-spacing:.02em}
+h1{font-size:clamp(34px,6vw,72px);line-height:1.05;margin:0 0 22px;font-weight:700}
+h1 em{color:var(--brand);font-style:normal}
+h2{font-size:clamp(26px,3.4vw,40px);margin:96px 0 20px;font-weight:700}
+h2::after{content:"";display:block;width:56px;height:3px;background:var(--brand);margin-top:12px}
+h3{font-size:20px;margin:0 0 8px}
+.lede{font-size:20px;max-width:720px;margin:0 auto 34px}
+.cta{display:flex;gap:14px;justify-content:center;flex-wrap:wrap}
+.btn{display:inline-block;padding:14px 30px;border-radius:3px;font-weight:700;text-transform:uppercase;letter-spacing:.08em;font-size:15px;border:1px solid var(--brand);color:var(--brand)}
+.btn:hover{text-decoration:none;background:rgba(74,222,47,.1)}
+.btn.primary{background:var(--brand);color:#000}.btn.primary:hover{background:#6af04f}
+.badges{margin-top:20px;font-size:14px}
+.rows{display:flex;flex-direction:column;gap:72px;margin-top:24px}
+.row{display:grid;grid-template-columns:1fr 1fr;gap:48px;align-items:center}
+.row:nth-child(even) figure{order:2}
+.row p{margin:0 0 12px}
+.more{font-weight:700;text-transform:uppercase;font-size:14px;letter-spacing:.08em}
+@media (max-width:760px){.row{grid-template-columns:1fr;gap:20px}.row:nth-child(even) figure{order:0}.top a.hide{display:none}}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:2px;background:var(--line);border:1px solid var(--line)}
+.card{background:var(--panel);padding:26px}
+.card h3{font-size:17px}.card h3::before{content:"";display:inline-block;width:8px;height:8px;background:var(--brand);margin-right:10px;vertical-align:middle}
+.card p{margin:0;font-size:16px}
+figure{margin:0}
+figure img{width:100%;border-radius:4px;border:1px solid var(--line);display:block;box-shadow:0 0 0 1px rgba(74,222,47,.08),0 24px 60px rgba(0,0,0,.6)}
+figcaption{font-size:14px;margin-top:8px}
+pre{background:var(--panel);border:1px solid var(--line);border-left:3px solid var(--brand);border-radius:3px;padding:14px 16px;overflow-x:auto;font-size:14px;color:var(--ink)}
+code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--ink)}
+.note{border-left:3px solid var(--brand2);padding:12px 16px;background:var(--panel);border-radius:0 3px 3px 0}
+details{background:var(--panel);border:1px solid var(--line);border-radius:3px;padding:16px 20px;margin-bottom:8px}
+details[open]{border-color:#2f4a28}
+summary{cursor:pointer;font-weight:700;color:var(--ink)}summary::marker{color:var(--brand)}
+details p{margin:10px 0 0}
+footer{font-size:14px;text-align:center;margin-top:96px;padding-top:28px;border-top:1px solid var(--line)}
+</style>
+<script type="application/ld+json">
+{"@context":"https://schema.org","@type":"SoftwareApplication","name":"kiyoctl for Windows (Kiyo Studio)","operatingSystem":"Windows 11","applicationCategory":"UtilitiesApplication","license":"https://opensource.org/license/mit","offers":{"@type":"Offer","price":"0","priceCurrency":"USD"},"url":"https://maumoya.github.io/Kiyo-Studio-WIN/","codeRepository":"https://github.com/maumoya/Kiyo-Studio-WIN","author":{"@type":"Person","name":"Mauricio Alonso Moya Tapia"}}
+</script>
+</head>
+<body>
+<nav class="top"><div><b>Kiyo <i>Studio</i></b><a class="hide" href="#features">Features</a><a class="hide" href="#install">Install</a><a href="#faq">FAQ</a><a href="https://github.com/maumoya/Kiyo-Studio-WIN">GitHub</a></div></nav>
+<main>
+<header>
+  <h1>Razer Kiyo on Windows,<br><em>finally in focus</em></h1>
+  <p class="lede">kiyoctl gives the Razer Kiyo its settings on Windows 11: focus, exposure, white balance and zoom, a fix for the Kiyo's blurry, crooked focus and an autofocus that locks. No driver, no admin rights, no Razer Synapse.</p>
+  <div class="cta">
+    <a class="btn primary" href="#install">Get started</a>
+    <a class="btn" href="https://github.com/maumoya/Kiyo-Studio-WIN">Source on GitHub</a>
+    <a class="btn" href="https://github.com/maumoya/Kiyo-Studio-WIN/releases">Releases</a>
+  </div>
+  <p class="badges" id="versions"><b>Versions available:</b> <a href="https://maumoya.github.io/Kiyo-Studio-MAC/">Mac</a> (the original) &middot; <b>Windows</b> (this page, Phase 1) &middot; iOS (coming soon)</p>
+  <p class="badges">Free &middot; MIT license &middot; no tracking, no data collected &middot; Windows 11 x64 &middot; not affiliated with Razer</p>
+</header>
+
+<section class="grid" aria-label="What it does">
+  <div class="card"><h3>Every camera control</h3><p>Focus, exposure, gain, white balance, brightness, contrast, saturation, sharpness, gamma, hue, backlight, zoom and 50/60 Hz flicker.</p></div>
+  <div class="card"><h3>Sharp, straight focus</h3><p><code>kiyoctl straight</code> seats the Kiyo's floating lens and checks a 3&times;3 sharpness grid, so one side is no longer soft.</p></div>
+  <div class="card"><h3>Works while you're on a call</h3><p>Change settings while Zoom, Teams, OBS or the Camera app is using the camera. <code>kiyoctl watch</code> puts them back after a replug.</p></div>
+  <div class="card"><h3>In-box Windows APIs only</h3><p>DirectShow and Media Foundation, the camera's own UVC controls. No driver, no admin rights, no registry keys, no services.</p></div>
+  <div class="card"><h3>Same as the Mac</h3><p>Same commands, output, exit codes and saved-settings file as the Mac version: a profile saved on one loads on the other.</p></div>
+  <div class="card"><h3>Any UVC webcam</h3><p>Measured on the Razer Kiyo and a laptop's built-in HD Camera; most other USB (UVC) webcams work with the same controls.</p></div>
+</section>
+
+<h2>Measured, not promised</h2>
+<figure>
+  <img src="img/result-card.svg" alt="9 of 9 live checks pass on a Razer Kiyo on Windows 11; the focus move landed on target 3 of 3 times in 13.0 seconds; settings back 24.6 seconds after a replug; 0 drivers or admin rights needed (measured 2026-12-02 to 2026-12-05)">
+  <figcaption>Live checks on one Razer Kiyo (USB id 1532:0e03), Windows 11 Home x64. Full numbers in the <a href="https://github.com/maumoya/Kiyo-Studio-WIN#results-measured-2026-12-02-to-2026-12-05">README</a>.</figcaption>
+</figure>
+
+<h2 id="features">What kiyoctl does</h2>
+<div class="rows">
+  <div class="row"><figure><img src="img/term-straight-check.svg" alt="Real kiyoctl output on Windows: kiyoctl straight --check" loading="lazy"></figure>
+    <div><h3>A straight lens, checked</h3><p><code>kiyoctl straight</code> kicks the focus motor so the floating lens seats straight, sets focus 197 and checks the 3&times;3 sharpness grid until it is even.</p><a class="more" href="#install">Get started &rsaquo;</a></div></div>
+  <div class="row"><figure><img src="img/term-show.svg" alt="Real kiyoctl output on Windows: kiyoctl show" loading="lazy"></figure>
+    <div><h3>Every control, one command</h3><p><code>kiyoctl show</code> lists each control with its range and value, read from the camera itself, so nothing is hard-coded per model. <code>save</code> and <code>load</code> keep your settings.</p><a class="more" href="#install">Get started &rsaquo;</a></div></div>
+  <div class="row"><figure><img src="img/term-list.svg" alt="Real kiyoctl output on Windows: kiyoctl list" loading="lazy"></figure>
+    <div><h3>Finds your camera</h3><p><code>kiyoctl list</code> shows every camera Windows sees, with its USB id. Pick one with <code>-d vid:pid</code> when more than one is plugged in.</p><a class="more" href="#faq">Learn more &rsaquo;</a></div></div>
+</div>
+<p class="badges" style="margin-top:28px">Real kiyoctl output from a Windows run, drawn as pictures.</p>
+
+<h2 id="install">Install</h2>
+<p>Needs the free Build Tools for Visual Studio ("Desktop development with C++"). Read <a href="https://github.com/maumoya/Kiyo-Studio-WIN/blob/main/TERMS.md">TERMS.md</a> first.</p>
+<pre><code>git clone https://github.com/maumoya/Kiyo-Studio-WIN
+cd Kiyo-Studio-WIN
+build.cmd</code></pre>
+<p>Put the folder on your <code>PATH</code>, or run <code>.\kiyoctl.exe</code> from it. No installer and no admin rights.</p>
+<p class="note">Release zips on the <a href="https://github.com/maumoya/Kiyo-Studio-WIN/releases">Releases</a> page carry a signed SLSA provenance file. Check one with <code>gh attestation verify kiyoctl-vX.Y.Z-windows.zip -R maumoya/Kiyo-Studio-WIN</code> (no GitHub login needed).</p>
+
+<h2 id="faq">FAQ</h2>
+<details><summary>Do I need Razer Synapse?</summary><p>No. kiyoctl talks to the camera through Windows' own camera APIs (DirectShow).</p></details>
+<details><summary>Does the Razer Kiyo need a driver on Windows?</summary><p>No. The Kiyo is a standard USB (UVC) webcam and Windows' own camera driver runs it. kiyoctl adds the settings, not a driver.</p></details>
+<details><summary>Why is my Razer Kiyo blurry?</summary><p>Auto focus hunts, and the Kiyo's floating lens can sit crooked so one side is soft. Run <code>kiyoctl straight</code> to seat it, or <code>kiyoctl autofocus</code> to find the sharpest focus and lock it.</p></details>
+<details><summary>How do I turn off auto focus or auto exposure?</summary><p><code>kiyoctl focus 197</code> turns auto focus off and sets the focus. <code>kiyoctl set auto-exposure-mode 1</code> turns auto exposure off. <code>kiyoctl save</code> keeps your settings.</p></details>
+<details><summary>Does it work with other webcams?</summary><p>Most USB (UVC) webcams, yes. Measured: the Razer Kiyo (1532:0e03) and a laptop's built-in HD Camera (5986:2127). Not run yet on Windows 10, on ARM or with other Kiyo models.</p></details>
+<details><summary>Can I get the effects and the virtual camera on Windows?</summary><p>Not yet: that is Phase 2. On a Mac it is <a href="https://maumoya.github.io/Kiyo-Studio-MAC/">Kiyo Studio</a>'s Kiyo Pro camera.</p></details>
+<details><summary>Is it safe? Does it collect data?</summary><p>Open source (MIT), two C++ files, no admin rights, no network, no data collected, never touches firmware.</p></details>
+<details><summary>Is it from Razer?</summary><p>No. It is an independent open-source project, not affiliated with or endorsed by Razer Inc. Razer keeps the rights to its names.</p></details>
+<details><summary>How do I uninstall it?</summary><p>Delete the kiyoctl folder and <code>%USERPROFILE%\.kiyoctl</code> (your saved settings). kiyoctl writes no registry keys, services or scheduled tasks.</p></details>
+
+<footer>
+  Kiyo Studio by Mauricio Alonso Moya Tapia &middot; MIT license &middot; <a href="https://github.com/maumoya/Kiyo-Studio-WIN">GitHub</a> &middot; <a href="https://github.com/maumoya/Kiyo-Studio-WIN/blob/main/SECURITY.md">Security</a> &middot; Razer and Kiyo are trademarks of Razer Inc.
+</footer>
+</main>
+</body>
+</html>
