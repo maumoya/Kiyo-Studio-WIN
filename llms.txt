@@ -1,0 +1,12 @@
+# Kiyo Studio for Windows (kiyoctl)
+
+> Command-line settings for Razer Kiyo webcams on Windows 11: 18 controls (focus, exposure, white balance, zoom and more),
+> a focus move that copes with the Kiyo's focus motor, a straight-lens check, an autofocus that locks,
+> and a watcher that restores settings after a replug. In-box Windows APIs only (DirectShow, Media Foundation):
+> no driver, no admin rights, no network. MIT license. Windows version of Kiyo Studio for Mac.
+
+- [README](https://github.com/maumoya/Kiyo-Studio-WIN/blob/main/README.md): install, use, troubleshooting, measured results
+- [Parity with the Mac version](https://github.com/maumoya/Kiyo-Studio-WIN/blob/main/docs/PARITY.md)
+- [Security policy](https://github.com/maumoya/Kiyo-Studio-WIN/blob/main/SECURITY.md)
+- [Changelog](https://github.com/maumoya/Kiyo-Studio-WIN/blob/main/CHANGELOG.md)
+- [Mac version](https://github.com/maumoya/Kiyo-Studio-MAC)

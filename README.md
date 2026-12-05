@@ -1,35 +1,257 @@
-# Kiyo Studio for Windows
+<p align="center">
+  <img src="assets/header.png" alt="Kiyo Studio for Windows, finally in focus: focus, exposure, white balance and zoom for a Razer Kiyo on Windows 11, no driver and no admin rights. By Mauricio Alonso Moya Tapia" width="100%">
+</p>
+
+<p align="center">
+  <img src="https://img.shields.io/badge/Windows-11%20x64-0078D4?logo=windows&logoColor=white" alt="Windows 11 x64">
+  <a href="#results-measured-2026-12-02-to-2026-12-05"><img src="https://img.shields.io/badge/live%20checks%20on%20a%20Kiyo-9%20%2F%209-2da44e" alt="9 of 9 live checks pass on a Razer Kiyo"></a>
+  <a href="https://github.com/maumoya/Kiyo-Studio-WIN/actions/workflows/ci.yml"><img src="https://github.com/maumoya/Kiyo-Studio-WIN/actions/workflows/ci.yml/badge.svg" alt="CI build"></a>
+  <img src="https://img.shields.io/badge/license-MIT-blue" alt="MIT license">
+  <a href="https://opensource.org/license/mit"><img src="https://img.shields.io/badge/Open%20Source-OSI%20approved%20license-3DA639?logo=opensourceinitiative&logoColor=white" alt="Open Source: OSI-approved MIT license"></a>
+  <img src="https://img.shields.io/badge/privacy-no%20tracking%20%C2%B7%20no%20data%20collected-7c5cfc" alt="Privacy: no tracking, no data collected">
+  <a href="https://scorecard.dev/viewer/?uri=github.com/maumoya/Kiyo-Studio-WIN"><img src="https://api.scorecard.dev/projects/github.com/maumoya/Kiyo-Studio-WIN/badge" alt="OpenSSF Scorecard"></a>
+</p>
+
+<p align="center">
+  <img src="assets/demo.gif" width="720" alt="Demo: a Kiyo filming a computer screen is soft on one side; after build.cmd, kiyoctl straight kicks the lens to 232, sets focus 197, and the 3x3 sharpness grid turns even (min 78, pass on try 1). Drawn animation (made by assets/make-demo.py, no real camera frames) using numbers from a real Windows run.">
+</p>
+
+<p align="center">
+  <a href="#results-measured-2026-12-02-to-2026-12-05"><img src="assets/result-card.svg" alt="9 of 9 live checks pass on a Razer Kiyo on Windows 11; the focus move landed on target 3 of 3 times in 13.0 seconds; settings back 24.6 seconds after a replug; 0 drivers or admin rights needed (measured 2026-12-02 to 2026-12-05)" width="760"></a>
+</p>
+
+# kiyoctl for Windows: Razer Kiyo camera settings on Windows
 
 **Versions available:** [Mac](https://github.com/maumoya/Kiyo-Studio-MAC) · **Windows** (this repo, in development) · iOS (coming soon) · [Website](https://maumoya.github.io/Kiyo-Studio-MAC/)
 
-Camera controls (focus, exposure, white balance, zoom) and on-device effects for Razer Kiyo webcams on Windows,
-the Windows version of the original, [Kiyo Studio for Mac](https://github.com/maumoya/Kiyo-Studio-MAC). Every feature and
-change ships in both versions.
+The Windows version of [Kiyo Studio for Mac](https://github.com/maumoya/Kiyo-Studio-MAC), the original. Every
+feature and change ships in both versions ([parity table](docs/PARITY.md)).
 
-Status: in development. Phase 1 is here: **kiyoctl** for Windows, the camera's own settings from the command line,
-with the same commands, output and saved-settings file as the Mac version. No installer yet: build it yourself.
+- **kiyoctl**: the Razer Kiyo's own settings from the command line: focus, exposure, white balance, zoom,
+  brightness, contrast, gain, saturation, sharpness, gamma, hue, backlight compensation and flicker (50/60 Hz).
+- Same commands, output, exit codes and saved-settings file as the Mac version: a profile saved on one loads on the other.
+- **In-box Windows APIs only**: no driver, no admin rights, no Razer Synapse.
+- Works **while another app is using the camera** (Zoom, Teams, OBS, the Camera app).
+- A focus move that copes with the Kiyo's focus motor, a straight-lens check, an autofocus that locks, and a
+  watcher that puts your settings back when the camera is plugged in.
+- Works with most other USB (UVC) webcams too.
+
+Status: Phase 1 (kiyoctl). The virtual camera with effects (Mac: the Kiyo Pro camera) is Phase 2. No installer yet.
+
+Not affiliated with or endorsed by Razer Inc. It never touches the camera's firmware.
+
+## FAQ: Razer Kiyo on Windows
+
+**Do I need Razer Synapse?**
+No. kiyoctl talks to the camera through Windows' own camera APIs (DirectShow). Synapse is not needed.
+
+**Does the Razer Kiyo need a driver on Windows?**
+No. The Kiyo is a standard USB (UVC) webcam and Windows' own camera driver runs it. kiyoctl adds the settings, not a driver.
+
+**Why is my Razer Kiyo blurry?**
+Auto focus hunts, and the Kiyo's floating lens can sit crooked so one side is soft. Run `kiyoctl straight`
+(seats the lens straight at focus 197 and checks a 3x3 sharpness grid) or `kiyoctl autofocus` (finds the
+sharpest focus and locks it). See [Straight focus](#straight-focus-kiyo).
+
+**How do I turn off auto focus or auto exposure?**
+`kiyoctl focus 197` turns auto focus off and sets the focus. `kiyoctl set auto-exposure-mode 1` turns auto
+exposure off. `kiyoctl save` keeps your settings, and `kiyoctl watch` puts them back after a replug.
+
+**Razer Kiyo not detected?**
+Run `kiyoctl list`. See [Troubleshooting](#troubleshooting).
+
+**Does it work with other webcams?**
+Most USB (UVC) webcams, yes. Measured: the Razer Kiyo (`1532:0e03`) and a laptop's built-in HD Camera (`5986:2127`). See [Tested](#tested).
+
+**Can I get the effects and the virtual camera on Windows?**
+Not yet: that is Phase 2. On a Mac it is Kiyo Studio's Kiyo Pro camera.
+
+**Is it safe?**
+Open source (MIT), two C++ files, no admin rights, no network, no data collected, never touches firmware.
+
+## Install
+
+You need the Visual Studio C++ build tools (the free Build Tools for Visual Studio, "Desktop development with C++").
 
 ```bat
-build.cmd                 :: needs the Visual Studio C++ build tools; makes kiyoctl.exe and kiyo-sharp.exe
-kiyoctl list              :: cameras that are plugged in
-kiyoctl show              :: every control: value, range, default
-kiyoctl set brightness 60
-kiyoctl focus 120         :: manual focus that lands exactly (about 8 s on a Kiyo)
-kiyoctl straight          :: Kiyo: seat the floating lens so the whole picture is sharp
-kiyoctl autofocus         :: find the sharpest focus by measuring the picture
-kiyoctl save              :: to %USERPROFILE%\.kiyoctl (same format as the Mac's ~/.kiyoctl)
-kiyoctl watch             :: put the settings back every time the camera is plugged in
+git clone https://github.com/maumoya/Kiyo-Studio-WIN
+cd Kiyo-Studio-WIN
+build.cmd          :: makes kiyoctl.exe and kiyo-sharp.exe (warnings are errors)
 ```
 
-In-box Windows APIs only (DirectShow camera controls, Media Foundation frames, Configuration Manager
-notifications): no driver, no admin rights, no Razer Synapse needed. Works while another app is using the camera.
-Changes no firmware. `powershell -File test.ps1` runs the same live test as the Mac's `make test`.
+`build.cmd` finds the build tools itself (vswhere), so a normal Command Prompt works. Put the folder on your
+`PATH`, or run `.\kiyoctl.exe` from it. No installer and no admin rights.
 
-| Version | What you get |
+Release zips (`kiyoctl-vX.Y.Z-windows.zip`) are built in CI from a version tag and come with a signed SLSA
+provenance file; check one with [slsa-verifier](https://github.com/slsa-framework/slsa-verifier) before you use it.
+
+### Uninstall everything
+
+- Delete the folder with `kiyoctl.exe` and `kiyo-sharp.exe` (and take it off your `PATH` if you added it).
+- Delete `%USERPROFILE%\.kiyoctl` (your saved settings). That is the only file kiyoctl writes.
+- Stop a running `kiyoctl watch` with Ctrl-C first.
+
+kiyoctl writes no registry keys, no services and no scheduled tasks.
+
+## Use
+
+```bat
+kiyoctl list                       :: cameras that are plugged in
+kiyoctl show                       :: every control: value, range, default
+kiyoctl set brightness 140
+kiyoctl get zoom-abs
+kiyoctl focus 196                  :: manual focus that lands exactly
+kiyoctl straight                   :: seat the Kiyo lens straight (kick to 232, set 197, check, retry)
+kiyoctl straight --check           :: only say whether the lens sits straight
+kiyoctl focus auto                 :: hand focus back to the camera
+kiyoctl autofocus                  :: find the sharpest focus and lock it
+kiyoctl preset screen              :: steady picture for filming a monitor
+kiyoctl preset default             :: factory values
+kiyoctl save                       :: write the current settings to %USERPROFILE%\.kiyoctl
+kiyoctl load                       :: put them back
+kiyoctl watch                      :: stay running; reload them whenever the camera is plugged in
+kiyoctl -d 046d:085c show          :: pick another camera by vendor:product
+```
+
+`kiyoctl show --json` prints the same data for scripts. Not on Windows yet: `info`, `models`, `pantilt`, `fov`,
+`zoom-preset`, `razer`, `guard`, `privacy`, `allow`, `verify` (they exit 2 and say so; see [docs/PARITY.md](docs/PARITY.md)).
+
+### Keep settings after a replug
+
+The camera forgets everything when it loses power. Save once, then leave the watcher running:
+
+```bat
+kiyoctl save
+kiyoctl watch
+```
+
+The watcher applies your settings when it starts and again every time the camera is plugged in (measured:
+24.6 s after a replug). Starting it at login is not built in yet; it does not need admin rights.
+
+## Guard: who used your camera
+
+Not on Windows yet. `kiyoctl guard`, the kill switch (`privacy`) and the app allow-list (`allow`) are Mac
+features today. Windows' own record is Settings > Privacy & security > Camera, which lists the apps that used the camera recently.
+
+## The Kiyo focus motor
+
+Measured on a Kiyo (USB `1532:0e03`), on a Mac first and the same on Windows:
+
+1. **The motor keeps no absolute position.** The number you set is a drive level, not a place.
+2. **There is a cliff just below the sharp point.** Two steps under the sharpest value the picture goes soft,
+   and stepping back up does not bring it back.
+3. **Auto focus can leave it stuck soft** for the same reason.
+
+What works every time: drive the lens to the bottom of its range, then to the top, then walk **down** to the
+value you want. `kiyoctl focus N`, `kiyoctl load` and `kiyoctl autofocus` all do this. On Windows it takes
+about 13 s (Mac: 7.8 s); that is the move, not a failure.
+
+## Straight focus (Kiyo)
+
+Between focus values of about 178 and 195 the Kiyo lens is half lifted and can tilt, so one side of the
+picture goes soft. From 196 up it floats straight.
+
+`kiyoctl straight` kicks the focus to 232, sets 197 and measures sharpness in a 3x3 grid. If the grid is even,
+197 goes into `%USERPROFILE%\.kiyoctl`; if not, it tries again, up to 6 times.
+
+```bat
+kiyoctl straight                                  :: seat and check, up to 6 tries
+kiyoctl straight --check                          :: report only: exit 0 straight, 1 crooked, 3 unknown
+kiyoctl straight --roi 0.20,0.17,0.79,0.78        :: judge only that part of the picture (fractions)
+kiyoctl straight --hold 120                       :: then watch for 120 s without touching the lens
+```
+
+The grid needs edges to judge: aim the camera at something detailed, such as a screen full of text. A blank
+ceiling or a bright window in a corner reads as soft and makes `straight` fail (measured, see Results).
+`kiyoctl focus 178` to `195` is refused on the Kiyo unless you add `--force`.
+
+## Autofocus that locks
+
+`kiyoctl autofocus` sweeps the focus range in a coarse pass, then a fine pass around the best stop, lands on
+the sharpest value with the homing move, checks it and locks it (auto focus off). It measures sharpness with
+`kiyo-sharp.exe`, which grabs a few frames through Media Foundation. Frames stay in memory; nothing is saved or sent.
+Or pass your own command that prints one number (bigger = sharper): `kiyoctl autofocus --score "my-sharpness.exe"`.
+
+## Filming a screen
+
+Auto exposure turns bright text on a screen into a glow. `kiyoctl preset screen` switches to a short manual
+exposure and turns auto focus off. Then run `kiyoctl autofocus` once. Turn the ring light off (a physical dial;
+software cannot switch it): with its glare, autofocus passed 1 of 2; after `preset screen` without glare, 2 of 2.
+
+## Troubleshooting
+
+| Problem | Fix |
 |---|---|
-| 0.4.0 (Phase 1) | `kiyoctl` list, show, get, set, focus, autofocus, straight, preset, save, load, watch, matching Mac 0.4.0 ([parity](docs/PARITY.md)) |
-| next | Phase 2: the virtual camera for Zoom, Teams and Meet |
+| `no camera found` | `kiyoctl list`. Plug the Kiyo straight into a USB port (no hub); pick a camera with `-d vid:pid`. |
+| `test.ps1 cannot be loaded because running scripts is disabled` | Run it as `powershell -ExecutionPolicy Bypass -File test.ps1` (this run only; no system change). |
+| `kiyo-sharp` cannot open the camera, error `0xC00D7167` (MF_E_REBOOT_REQUIRED) | Windows' camera service is stuck. Replug the Kiyo, or restart the Windows Camera Frame Server service (`Restart-Service FrameServer -Force` in an admin PowerShell). Controls still work meanwhile. |
+| `kiyo-sharp` gets no picture | Settings > Privacy & security > Camera: allow desktop apps to use the camera. |
+| `straight` fails with one zone at about 5 | That corner has no texture (ceiling, window). Aim at a detailed scene, or use `--roi`. |
+| A value will not change | Its auto mode is on. `kiyoctl set auto-exposure-mode 1`, `kiyoctl set auto-white-balance-temp 0`. `kiyoctl focus N` turns auto focus off for you. |
+| Settings gone after replug | `kiyoctl save`, then keep `kiyoctl watch` running. |
+| Flicker under room lights | `kiyoctl set power-line-frequency 1` (50 Hz) or `2` (60 Hz). |
 
-Not affiliated with or endorsed by Razer Inc. Razer and Kiyo are trademarks of Razer Inc.
+## What it cannot do
 
-MIT license.
+- **Effects and a virtual camera:** not yet on Windows (Phase 2).
+- **Guard, kill switch, allow-list, Razer extension-unit settings, pan/tilt:** Mac only for now ([parity](docs/PARITY.md)).
+- **The ring light:** brightness is the physical dial on the camera; there is no USB control for it.
+- **Firmware:** kiyoctl never reads or writes firmware.
+
+## How it works
+
+`kiyoctl` finds the camera through DirectShow and reads and sets each control with `IAMCameraControl` and
+`IAMVideoProcAmp` (the Windows view of the camera's UVC controls). It asks the camera for each range, so nothing
+is hard-coded per model. Auto switches are shown the UVC way, as on the Mac ([mapping](docs/PARITY.md#how-the-controls-map)).
+`kiyo-sharp.exe` reads frames with Media Foundation and measures edge strength (whole picture or a 3x3 grid).
+`kiyoctl watch` uses Configuration Manager device notifications (`CM_Register_Notification`) to see a replug.
+It does not claim the camera, which is why it works beside any video app.
+
+### Tested
+
+| Camera | USB id | Result |
+|---|---|---|
+| Razer Kiyo | `1532:0e03` | every control, focus move, straight, autofocus, save / load, watcher (replug) |
+| Laptop built-in HD Camera | `5986:2127` | list, show, set, save / load: `test.ps1` 6 of 6 (it has no focus motor) |
+
+Tested on Windows 11 Home (build 26300), x64, one laptop. Not run yet on Windows 10, on ARM or with other Kiyo models.
+
+```bat
+powershell -ExecutionPolicy Bypass -File test.ps1   :: live test on a plugged-in camera; saves your settings first and puts them back
+```
+
+## Results (measured 2026-12-02 to 2026-12-05)
+
+One Razer Kiyo (`1532:0e03`) on Windows 11 Home x64, kiyoctl 0.4.0. Small sample: one camera, one PC.
+
+| What | Result | How it was measured |
+|---|---|---|
+| Live checks on the Kiyo | 9 of 9 pass (8 of 8 three times with auto focus on) | `test.ps1` with the camera plugged in |
+| Focus move lands on the target | 3 of 3, 13.0 s each (Mac: 7.8 s) | `kiyoctl focus 60` from 200, then `kiyoctl get focus-abs` |
+| Settings back after a replug | 24.6 s after the replug (12 controls loaded) | `kiyoctl watch`, camera unplugged and plugged back by hand |
+| Lens straight | 2 of 2 on a textured screen (6.9 s, 7.1 s); 0 of 4 on a scene with a blank ceiling corner | `kiyoctl straight` |
+| Autofocus | 2 of 2 after `preset screen` (67.3 s each, focus 190, landed within 1% of the peak); 1 of 2 with ring-light glare | `kiyoctl autofocus` |
+| Built-in HD Camera (`5986:2127`) | 6 of 6 in 18.6 s, 13 controls | `test.ps1`, 2026-12-05 |
+| Drivers, kernel drivers or admin rights needed | 0 | in-box Windows libraries only (strmiids, ole32, oleaut32, cfgmgr32, Media Foundation) |
+
+Not measured yet: CPU use, Windows 10, ARM and other Kiyo units. Autofocus gain depends on the scene.
+
+## Security
+
+Found a problem? Report it privately: see [SECURITY.md](SECURITY.md). Changes are in
+[CHANGELOG.md](CHANGELOG.md); how to help is in [CONTRIBUTING.md](CONTRIBUTING.md).
+
+## About the author
+
+Hi, I'm **Mauricio Alonso Moya Tapia** ([@maumoya](https://github.com/maumoya)). I built kiyoctl because my
+Razer Kiyo was stuck soft and nothing I found handled its focus motor. It started on the Mac; this is the same
+tool for Windows.
+
+More of my work: [Kiyo Studio for Mac](https://github.com/maumoya/Kiyo-Studio-MAC),
+[skill-forger-e2e](https://github.com/maumoya/skill-forger-e2e) and
+[adhd-status](https://github.com/maumoya/adhd-status). Say hi on [LinkedIn](https://www.linkedin.com/in/mba-mmoyat/).
+
+## License
+
+MIT. Copyright (c) 2026 Mauricio Alonso Moya Tapia. See [LICENSE](LICENSE).
+"Razer" and "Kiyo" are trademarks of Razer Inc., used here only to say which camera this works with.
