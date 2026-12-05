@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.1 - 2026-12-05
 
 - Glare-aware sharpness: `kiyo-sharp` (and so `kiyoctl autofocus` and `straight`) leaves out blown-out pixels
   (luma 235 or more) and the 2 pixels around them. Their rim stays sharp at every focus, so autofocus locked
