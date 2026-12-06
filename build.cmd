@@ -10,8 +10,10 @@ call "%VS%\VC\Auxiliary\Build\vcvars64.bat" >nul
 :build
 cd /d "%~dp0"
 set FLAGS=/nologo /W4 /WX /O2 /EHsc /MT
-cl %FLAGS% kiyoctl.cpp /Fe:kiyoctl.exe || exit /b 1
-cl %FLAGS% kiyo-sharp.cpp /Fe:kiyo-sharp.exe || exit /b 1
+rc /nologo /fo kiyoctl.res kiyoctl.rc || exit /b 1
+cl %FLAGS% kiyoctl.cpp kiyoctl.res /Fe:kiyoctl.exe || exit /b 1
+rc /nologo /fo kiyo-sharp.res kiyo-sharp.rc || exit /b 1
+cl %FLAGS% kiyo-sharp.cpp kiyo-sharp.res /Fe:kiyo-sharp.exe || exit /b 1
 cl %FLAGS% test_sharp.cpp /Fe:test_sharp.exe || exit /b 1
 rc /nologo /fo kiyo-studio.res kiyo-studio.rc || exit /b 1
 cl %FLAGS% /DUNICODE /D_UNICODE kiyo-studio.cpp kiyo-studio.res /Fe:kiyo-studio.exe /link /SUBSYSTEM:WINDOWS || exit /b 1

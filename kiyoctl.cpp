@@ -29,7 +29,7 @@
 #pragma comment(lib, "oleaut32.lib")
 #pragma comment(lib, "cfgmgr32.lib")
 
-#define VERSION "0.4.1"
+#define VERSION "0.5.0"
 #define RAZER_VID 0x1532
 #define KIYO_PID 0x0E03
 
@@ -684,6 +684,67 @@ static int cmd_reset(const Camera *cam) {
     return 0;
 }
 
+static long settle(const Camera *cam, const char *name, int wait_ms, int *steady) {
+    long v = 0, last = -1;
+    int same = 0;
+    *steady = 0;
+    for (int t = 0; t < wait_ms; t += 200) {
+        pause_ms(200);
+        if (!get(cam, name, GET_CUR, &v)) return -1;
+        same = (v == last) ? same + 1 : 0;
+        last = v;
+        if (same >= 3 && t >= 600) { *steady = 1; break; } /* four equal readings in a row */
+    }
+    return v;
+}
+
+static int cmd_autolock(const Camera *cam, int wb, int argc, char **argv) {
+    int wait_ms = 2000, json = 0;
+    for (int i = 0; i < argc; i++) {
+        if (!strcmp(argv[i], "--wait") && i + 1 < argc) wait_ms = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--json")) json = 1;
+        else { fprintf(stderr, "kiyoctl: unknown option '%s'\n", argv[i]); return 2; }
+    }
+    if (wait_ms < 200) wait_ms = 200;
+    if (wait_ms > 10000) wait_ms = 10000;
+    const char *mode = wb ? "auto-white-balance-temp" : "auto-exposure-mode";
+    const char *val = wb ? "white-balance-temp" : "exposure-time-abs";
+    long cur, before = 0;
+    if (!get(cam, mode, GET_CUR, &cur) || !get(cam, val, GET_CUR, &before)) {
+        fprintf(stderr, "kiyoctl: this camera has no %s\n", wb ? "white balance control" : "exposure control");
+        return 1;
+    }
+    /* Auto on. Exposure: the camera's own auto mode (its default, else aperture priority 8, else auto 2). */
+    long on = 1;
+    if (!wb) {
+        long def;
+        on = get(cam, mode, GET_DEF, &def) && def != 1 ? def : 8;
+        if (!set(cam, mode, on, 1) && !set(cam, mode, on = (on == 8 ? 2 : 8), 1)) {
+            fprintf(stderr, "kiyoctl: the camera refused auto exposure\n");
+            return 1;
+        }
+    } else if (!set(cam, mode, 1, 0)) return 1;
+    int steady = 0;
+    long v = settle(cam, val, wait_ms, &steady);
+    long g = -1;
+    if (!wb && !get(cam, "gain", GET_CUR, &g)) g = -1;
+    /* Hold it: auto off, the metered value written back as the manual value. */
+    int ok = set(cam, mode, wb ? 0 : 1, 0) && v >= 0 && set(cam, val, v, 0);
+    if (ok && g >= 0) set(cam, "gain", g, 1);
+    if (json) {
+        printf("{\"locked\":%s,\"control\":\"%s\",\"before\":%ld,\"value\":%ld,\"steady\":%s", ok ? "true" : "false",
+               val, before, v, steady ? "true" : "false");
+        if (g >= 0) printf(",\"gain\":%ld", g);
+        printf("}\n");
+    } else if (ok) {
+        if (wb) printf("white balance locked at %ld K%s\n", v, steady ? "" : " (still moving: is an app filming?)");
+        else printf("exposure locked at %ld (%.1f ms)%s%s\n", v, v / 10.0, g >= 0 ? ", gain held" : "",
+                    steady ? "" : " (still moving: is an app filming?)");
+        printf("undo: kiyoctl set %s %ld\n", mode, wb ? 1L : on);
+    }
+    return ok ? 0 : 1;
+}
+
 static int cmd_preset(const Camera *cam, const char *name) {
     if (!strcmp(name, "screen")) {
         long e = 3, lo, hi;
@@ -833,6 +894,140 @@ static int cmd_watch(int vid, int pid, const char *file, int present) {
 
 /* ---------- main ---------- */
 
+/* ---------- lens: info, models, fov, pan/tilt, zoom presets ---------- */
+
+enum { RAZER_NONE = 0, RAZER_ULTRA = 1, RAZER_PRO = 2 };
+typedef struct { int pid; const char *name, *video; int razer; } Model;
+static const Model MODELS[] = {
+    {0x0E03, "Razer Kiyo", "1080p30, USB 2", RAZER_NONE},
+    {0x0E05, "Razer Kiyo Pro", "1080p60, USB 3", RAZER_PRO},
+    {0x0E08, "Razer Kiyo Pro Ultra", "4K30, USB 3", RAZER_ULTRA},
+    {0x0E0A, "Razer Kiyo V2 Pro", "USB 3", 0},
+    {0x0E0C, "Razer Kiyo V2 X", "1080p, USB 2", 0},
+};
+#define NMODELS ((int)(sizeof(MODELS) / sizeof(MODELS[0])))
+static const Model *model_of(const Camera *cam) {
+    if (cam->vid != RAZER_VID) return NULL;
+    for (int i = 0; i < NMODELS; i++) if (MODELS[i].pid == cam->pid) return &MODELS[i];
+    return NULL;
+}
+#define KPI 3.14159265358979323846
+#define FULL_FOV_DEG (2 * atan(2 * tan(22 * KPI / 180)) * 180 / KPI)
+static double fov_deg(long zoom) { return 2 * atan(tan(FULL_FOV_DEG / 2 * KPI / 180) * 100.0 / (zoom > 0 ? zoom : 100)) * 180 / KPI; }
+
+/* Pan/tilt through DirectShow: CameraControl_Pan and _Tilt, in degrees (the Mac shows UVC arc seconds). */
+static int pantilt_get(const Camera *cam, long *pan, long *tilt) {
+    long f;
+    return SUCCEEDED(ds_get(cam, IF_CAMERA, CameraControl_Pan, pan, &f)) && SUCCEEDED(ds_get(cam, IF_CAMERA, CameraControl_Tilt, tilt, &f));
+}
+static int pantilt_set(const Camera *cam, long pan, long tilt) {
+    return SUCCEEDED(ds_set(cam, IF_CAMERA, CameraControl_Pan, pan, FLAG_MANUAL)) && SUCCEEDED(ds_set(cam, IF_CAMERA, CameraControl_Tilt, tilt, FLAG_MANUAL));
+}
+
+static int cmd_models(void) {
+    printf("%-6s %-22s %-16s %s\n", "pid", "model", "video", "razer settings");
+    for (int i = 0; i < NMODELS; i++)
+        printf("%04x   %-22s %-16s %s\n", MODELS[i].pid, MODELS[i].name, MODELS[i].video,
+               MODELS[i].razer == RAZER_PRO ? "lens: fov, hdr, af (Mac only for now)" : MODELS[i].razer ? "picture: iso, ev, ... (Mac only for now)" : "no");
+    return 0;
+}
+
+static int cmd_info(const Camera *cam) {
+    const Model *m = model_of(cam);
+    long lo, hi, p, t;
+    printf("camera     %s (%04x:%04x)\n", cam->name, cam->vid, cam->pid);
+    printf("model      %s%s%s\n", m ? m->name : "not a known Razer model", m ? ", " : "", m ? m->video : "");
+    if (get(cam, "zoom-abs", GET_MIN, &lo) && get(cam, "zoom-abs", GET_MAX, &hi))
+        printf("zoom       %ld to %ld (about %.0f to %.0f degrees wide)\n", lo, hi, fov_deg(lo), fov_deg(hi));
+    else printf("zoom       no\n");
+    printf("pan/tilt   %s\n", pantilt_get(cam, &p, &t) ? "yes" : "no");
+    printf("razer      %s\n", m && m->razer ? "has Razer-only settings: kiyoctl razer is Mac only for now" : "no");
+    return 0;
+}
+
+static int cmd_pantilt(const Camera *cam, const char *x, const char *y) {
+    long pan, tilt, lp, hp, lt, ht, d, c;
+    if (!pantilt_get(cam, &pan, &tilt)) { fprintf(stderr, "kiyoctl: this camera has no pan/tilt\n"); return 1; }
+    if (!x) {
+        printf("pan %ld tilt %ld", pan, tilt);
+        if (SUCCEEDED(ds_range(cam, IF_CAMERA, CameraControl_Pan, &lp, &hp, &d, &c)) && SUCCEEDED(ds_range(cam, IF_CAMERA, CameraControl_Tilt, &lt, &ht, &d, &c)))
+            printf("  (pan %ld to %ld, tilt %ld to %ld; degrees; zoom in first to have room)", lp, hp, lt, ht);
+        printf("\n");
+        return 0;
+    }
+    if (!strcmp(x, "center")) pan = tilt = 0;
+    else {
+        char *e1, *e2 = NULL;
+        pan = strtol(x, &e1, 10);
+        tilt = y ? strtol(y, &e2, 10) : 0;
+        if (*e1 || e1 == x || !y || *e2 || e2 == y) { fprintf(stderr, "kiyoctl: pantilt <pan> <tilt> | center\n"); return 2; }
+    }
+    if (!pantilt_set(cam, pan, tilt)) { fprintf(stderr, "kiyoctl: the camera refused pan/tilt\n"); return 1; }
+    pantilt_get(cam, &pan, &tilt);
+    printf("pan %ld tilt %ld\n", pan, tilt);
+    return 0;
+}
+
+static int cmd_fov(const Camera *cam, const char *x) {
+    static const struct { const char *name; long zoom; } F[] = {{"wide", 100}, {"medium", 140}, {"narrow", 200}};
+    long z, lo, hi;
+    if (!get(cam, "zoom-abs", GET_CUR, &z)) { fprintf(stderr, "kiyoctl: this camera has no zoom\n"); return 1; }
+    if (!x) { printf("zoom %ld, about %.0f degrees wide\n", z, fov_deg(z)); return 0; }
+    for (int i = 0; i < 3; i++) {
+        if (strcmp(x, F[i].name)) continue;
+        long want = F[i].zoom;
+        if (get(cam, "zoom-abs", GET_MIN, &lo) && get(cam, "zoom-abs", GET_MAX, &hi) && lo < hi) {
+            if (want < lo) want = lo;
+            if (want > hi) want = hi;
+        }
+        if (!set(cam, "zoom-abs", want, 0)) return 1;
+        printf("%s: zoom %ld, about %.0f degrees wide%s\n", x, want, fov_deg(want), want != F[i].zoom ? " (as far as this camera goes)" : "");
+        return 0;
+    }
+    fprintf(stderr, "kiyoctl: fov wide | medium | narrow\n");
+    return 2;
+}
+
+static int cmd_zoom_preset(const Camera *cam, int argc, char **argv) {
+    char path[1024], line[256], key[32];
+    const char *file = NULL;
+    for (int i = 0; i + 1 < argc; i++) if (!strcmp(argv[i], "--profile")) file = argv[i + 1];
+    profile_path(path, sizeof path, file);
+    int slot = argc > 0 ? atoi(argv[0]) : 0;
+    if (argc > 0 && !strcmp(argv[0], "list")) {
+        FILE *f = fopen(path, "r");
+        int any = 0;
+        while (f && fgets(line, sizeof line, f))
+            if (!strncmp(line, "zoom-preset-", 12)) { fputs(line + 12, stdout); any = 1; }
+        if (f) fclose(f);
+        if (!any) printf("no zoom presets in %s yet (kiyoctl zoom-preset <1-5> save)\n", path);
+        return 0;
+    }
+    if (slot < 1 || slot > 5) { fprintf(stderr, "kiyoctl: zoom-preset <1-5> [save] | list\n"); return 2; }
+    snprintf(key, sizeof key, "zoom-preset-%d", slot);
+    long z = 0, pan = 0, tilt = 0;
+    if (argc > 1 && !strcmp(argv[1], "save")) {
+        char val[96];
+        if (!get(cam, "zoom-abs", GET_CUR, &z)) { fprintf(stderr, "kiyoctl: this camera has no zoom\n"); return 1; }
+        pantilt_get(cam, &pan, &tilt);
+        snprintf(val, sizeof val, "%ld,%ld,%ld", z, pan, tilt);
+        if (!profile_put(path, key, val)) { perror(path); return 1; }
+        printf("zoom preset %d = zoom %ld, pan %ld, tilt %ld (in %s)\n", slot, z, pan, tilt, path);
+        return 0;
+    }
+    FILE *f = fopen(path, "r");
+    int got = 0;
+    size_t kl = strlen(key);
+    while (f && !got && fgets(line, sizeof line, f))
+        if (!strncmp(line, key, kl) && line[kl] == '=') got = sscanf(line + kl + 1, "%ld,%ld,%ld", &z, &pan, &tilt) >= 1;
+    if (f) fclose(f);
+    if (!got) { fprintf(stderr, "kiyoctl: no zoom preset %d in %s (save one: kiyoctl zoom-preset %d save)\n", slot, path, slot); return 1; }
+    if (!set(cam, "zoom-abs", z, 0)) return 1;
+    pantilt_set(cam, pan, tilt); /* a camera without pan/tilt still gets the zoom */
+    printf("zoom preset %d: zoom %ld, pan %ld, tilt %ld\n", slot, z, pan, tilt);
+    return 0;
+}
+
 static void usage(void) {
     printf(
         "kiyoctl %s - control a Razer Kiyo (or any UVC webcam) on Windows\n\n"
@@ -849,15 +1044,22 @@ static void usage(void) {
         "      --roi l,t,r,b            measure only this part of the picture (fractions), e.g. the\n"
         "                               filmed screen; saved in the profile as straight-roi\n"
         "      --min <n>                softest zone must be at least n (default 20)\n"
+        "  kiyoctl autoexpose [--wait ms]  one-shot exposure: meter once, then hold it (no pumping)\n"
+        "  kiyoctl autowb [--wait ms]   one-shot white balance: meter once, then hold the colour\n"
         "  kiyoctl preset screen        filming a monitor: short manual exposure, no glow\n"
         "  kiyoctl preset default       everything back to the camera's defaults\n"
         "  kiyoctl save [file]          write the current settings (default %%USERPROFILE%%\\.kiyoctl)\n"
         "  kiyoctl load [file]          put saved settings back, e.g. after a replug\n"
-        "  kiyoctl watch [file]         stay running and load them every time the camera is plugged in\n\n"
+        "  kiyoctl watch [file]         stay running and load them every time the camera is plugged in\n"
+        "  kiyoctl info                 model, zoom range (degrees wide), pan/tilt\n"
+        "  kiyoctl models               the Razer Kiyo models kiyoctl knows\n"
+        "  kiyoctl fov [wide|medium|narrow]  field of view through zoom\n"
+        "  kiyoctl pantilt [<pan> <tilt> | center]  move the digital pan/tilt (degrees)\n"
+        "  kiyoctl zoom-preset <1-5> [save] | list  keep and recall zoom + pan/tilt\n\n"
         "  -d <n | vid:pid>             pick a camera (default: a Razer Kiyo, else the first)\n\n"
         "Works while another app is using the camera. Changes no firmware.\n"
-        "Not in the Windows version yet: info, models, pantilt, fov, zoom-preset, razer, autoexpose,\n"
-        "autowb, guard, privacy, allow, verify (see docs/PARITY.md).\n", VERSION);
+        "Not in the Windows version yet: razer, guard, privacy, allow, verify\n"
+        "(see docs/PARITY.md).\n", VERSION);
 }
 
 int main(int argc, char **argv) {
@@ -867,10 +1069,11 @@ int main(int argc, char **argv) {
     const char *cmd = a < argc ? argv[a++] : "help";
     if (!strcmp(cmd, "help") || !strcmp(cmd, "-h") || !strcmp(cmd, "--help")) { usage(); return 0; }
     if (!strcmp(cmd, "version") || !strcmp(cmd, "--version")) { printf("%s\n", VERSION); return 0; }
-    const char *later[] = {"info", "models", "pantilt", "fov", "zoom-preset", "razer", "autoexpose", "autowb", "guard", "privacy", "allow", "verify"};
+    const char *later[] = {"razer", "guard", "privacy", "allow", "verify"};
     for (size_t i = 0; i < sizeof later / sizeof later[0]; i++)
         if (!strcmp(cmd, later[i])) { fprintf(stderr, "kiyoctl: '%s' is not in the Windows version yet (see docs/PARITY.md)\n", cmd); return 2; }
 
+    if (!strcmp(cmd, "models")) return cmd_models();
     if (FAILED(CoInitializeEx(NULL, COINIT_MULTITHREADED))) { fprintf(stderr, "kiyoctl: cannot start COM\n"); return 1; }
     Camera cams[16];
     int n = find_cameras(cams, 16);
@@ -912,7 +1115,13 @@ int main(int argc, char **argv) {
         snprintf(def, sizeof def, "\"\"%s\" %04x:%04x\"", sh, cam->vid, cam->pid);
         return cmd_autofocus(cam, x && !strcmp(x, "--score") && y ? y : def);
     }
+    if (!strcmp(cmd, "autoexpose")) return cmd_autolock(cam, 0, argc - a, argv + a);
+    if (!strcmp(cmd, "autowb")) return cmd_autolock(cam, 1, argc - a, argv + a);
     if (!strcmp(cmd, "preset") && x) return cmd_preset(cam, x);
+    if (!strcmp(cmd, "info")) return cmd_info(cam);
+    if (!strcmp(cmd, "pantilt")) return cmd_pantilt(cam, x, y);
+    if (!strcmp(cmd, "fov")) return cmd_fov(cam, x);
+    if (!strcmp(cmd, "zoom-preset")) return cmd_zoom_preset(cam, argc - a, argv + a);
     if (!strcmp(cmd, "get") && x) {
         long v;
         if (!find_control(x)) { fprintf(stderr, "kiyoctl: unknown control '%s' (see: kiyoctl show)\n", x); return 2; }

@@ -11,8 +11,11 @@ Every feature ships on both. This table says where each `kiyoctl` command stands
 | preset screen / default | yes | yes (0.4.0) | |
 | save, load | yes | yes (0.4.0) | %USERPROFILE%\.kiyoctl, same format |
 | watch | yes (IOKit) | yes (0.4.0) | CM_Register_Notification |
-| pantilt, fov, zoom-preset, razer, info, models | yes | not yet | |
-| autoexpose, autowb, guard, privacy, allow, verify | yes | not yet | |
+| info, models | yes | yes (0.5.0) | USB id from the device path |
+| pantilt, fov, zoom-preset 1-5 | yes | yes (0.5.0) | CameraControl Pan, Tilt, Zoom; same profile keys |
+| autoexpose, autowb | yes | yes (0.5.0) | one-shot: auto, settle, lock |
+| razer (Pro / Pro Ultra extras) | yes | not yet | |
+| guard, privacy, allow, verify | yes | not yet | privacy and allow need the virtual camera |
 | virtual camera for calls | yes | Phase 2 | Media Foundation virtual camera |
 
 ## Kiyo Studio window
@@ -29,10 +32,15 @@ MSI with a Razer Kiyo, 2026-12-05.
 | CAMERA > CAMERAS: pick the camera to control | yes | yes | |
 | CAMERA > CAPABILITIES | yes | yes | from `kiyoctl show --json` |
 | Profile bar: PROFILE menu, UNSAVED, SAVE, REVERT, RESET | yes | yes | profiles are `%USERPROFILE%\.kiyoctl-<name>` |
-| APP: use in calls, updates, profiles folder, terms, versions | yes | yes | CHECK FOR UPDATES only opens the releases page |
+| APP: use in calls, updates, profiles folder, terms, versions | yes | yes | CHECK FOR UPDATES asks GitHub (WinHTTP); daily check can be turned off |
+| APP: last 3 backups with RESTORE, TEST IN BROWSER | yes | yes (Studio 0.2.0) | 20 backups kept |
+| EFFECTS: exposure, warmth, tint, vibrance, sharpen, lighting, frames, nudge, Fast/Best | yes | yes (Studio 0.2.0) | preview only until the virtual camera |
+| Tray icon and menu, show-in-tray setting, kiyostudio:// links | yes | yes (Studio 0.2.0) | |
+| Blur, backgrounds, follow me, eye contact, masks, gestures, try-on, analysis | yes | not yet | need on-device ML |
 | Video effects and the virtual camera | yes | Phase 2 | |
 
-8 of 9 Studio screens match on Windows; the 9th (effects and virtual camera) is Phase 2.
+Full feature audit against the Mac list: 32 of 48 portable features on Windows (was 13). ML effects and the
+virtual camera are Phase 2.
 
 ## How the controls map
 
