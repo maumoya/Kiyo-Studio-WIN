@@ -33,7 +33,7 @@ jobs:
           if ($h -notmatch 'kiyoctl list') { throw 'help text missing' }
           ./kiyoctl.exe --version
           ./kiyoctl.exe list; if ($LASTEXITCODE -ne 1) { throw "list without a camera should exit 1, got $LASTEXITCODE" }
-          ./kiyoctl.exe razer 2>$null; if ($LASTEXITCODE -ne 2) { throw "razer should exit 2, got $LASTEXITCODE" }
+          ./kiyoctl.exe razer 2>$null; if ($LASTEXITCODE -ne 1) { throw "razer without a camera should exit 1, got $LASTEXITCODE" }
           ./kiyoctl.exe pantilt 2>$null; if ($LASTEXITCODE -ne 1) { throw "pantilt without a camera should exit 1, got $LASTEXITCODE" }
           ./kiyoctl.exe models; if ($LASTEXITCODE -ne 0) { throw "models should exit 0" }
           ./kiyo-sharp.exe --grid 1 --roi 2,0,1,1 2>$null; if ($LASTEXITCODE -ne 2) { throw "bad --roi should exit 2" }
