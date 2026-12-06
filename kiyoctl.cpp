@@ -14,6 +14,14 @@
 #include <dshow.h>
 #include <ks.h>
 #include <ksmedia.h>
+#include <ksproxy.h>
+#include <vidcap.h>
+#include <bcrypt.h>
+#include <softpub.h>
+#include <wintrust.h>
+#include <shellapi.h>
+#include <time.h>
+#include <ctype.h>
 #include <cfgmgr32.h>
 #include <io.h>
 #include <fcntl.h>
@@ -28,8 +36,13 @@
 #pragma comment(lib, "ole32.lib")
 #pragma comment(lib, "oleaut32.lib")
 #pragma comment(lib, "cfgmgr32.lib")
+#pragma comment(lib, "bcrypt.lib")
+#pragma comment(lib, "wintrust.lib")
+#pragma comment(lib, "advapi32.lib")
+#pragma comment(lib, "shell32.lib")
+#pragma comment(lib, "user32.lib")
 
-#define VERSION "0.5.0"
+#define VERSION "0.6.0"
 #define RAZER_VID 0x1532
 #define KIYO_PID 0x0E03
 
@@ -76,9 +89,16 @@ static const Control CONTROLS[] = {
 typedef struct {
     IAMCameraControl *cc;
     IAMVideoProcAmp *pa;
+    IKsControl *ks;   /* the Razer settings unit (an extension unit), when the camera has one */
+    ULONG xu_node;
+    int has_xu;
     int vid, pid;
     char name[128];
 } Camera;
+
+/* The Razer extension unit's GUID (d09ee423-7811-314f-ae52-d2fb8a8d3b48 as USB bytes). Windows' UVC driver shows
+   it as a topology node of that type; its controls are KS properties of the same set. */
+static const GUID RAZER_XU = {0x23e49ed0, 0x7811, 0x4f31, {0xae, 0x52, 0xd2, 0xfb, 0x8a, 0x8d, 0x3b, 0x48}};
 
 /* ---------- finding cameras ---------- */
 
@@ -111,6 +131,17 @@ static int find_cameras(Camera *out, int max) {
         if (usb && SUCCEEDED(m->BindToObject(NULL, NULL, IID_IBaseFilter, (void **)&f))) {
             f->QueryInterface(IID_IAMCameraControl, (void **)&c.cc);
             f->QueryInterface(IID_IAMVideoProcAmp, (void **)&c.pa);
+            IKsTopologyInfo *topo = NULL;
+            if (SUCCEEDED(f->QueryInterface(__uuidof(IKsTopologyInfo), (void **)&topo))) {
+                DWORD nn = 0;
+                topo->get_NumNodes(&nn);
+                for (DWORD i = 0; i < nn && !c.has_xu; i++) {
+                    GUID t;
+                    if (SUCCEEDED(topo->get_NodeType(i, &t)) && IsEqualGUID(t, RAZER_XU) &&
+                        SUCCEEDED(f->QueryInterface(__uuidof(IKsControl), (void **)&c.ks))) { c.xu_node = i; c.has_xu = 1; }
+                }
+                topo->Release();
+            }
             f->Release(); /* the control interfaces keep the filter alive */
             if (c.cc || c.pa) out[n++] = c;
         }
@@ -928,7 +959,7 @@ static int cmd_models(void) {
     printf("%-6s %-22s %-16s %s\n", "pid", "model", "video", "razer settings");
     for (int i = 0; i < NMODELS; i++)
         printf("%04x   %-22s %-16s %s\n", MODELS[i].pid, MODELS[i].name, MODELS[i].video,
-               MODELS[i].razer == RAZER_PRO ? "lens: fov, hdr, af (Mac only for now)" : MODELS[i].razer ? "picture: iso, ev, ... (Mac only for now)" : "no");
+               MODELS[i].razer == RAZER_PRO ? "lens: fov, hdr, af" : MODELS[i].razer ? "picture: iso, ev, ..." : "no");
     return 0;
 }
 
@@ -941,7 +972,8 @@ static int cmd_info(const Camera *cam) {
         printf("zoom       %ld to %ld (about %.0f to %.0f degrees wide)\n", lo, hi, fov_deg(lo), fov_deg(hi));
     else printf("zoom       no\n");
     printf("pan/tilt   %s\n", pantilt_get(cam, &p, &t) ? "yes" : "no");
-    printf("razer      %s\n", m && m->razer ? "has Razer-only settings: kiyoctl razer is Mac only for now" : "no");
+    printf("razer      %s\n", m && m->razer && cam->has_xu ? (m->razer == RAZER_PRO ? "yes: kiyoctl razer fov|hdr|hdr-mode|af ..." : "yes: kiyoctl razer ...")
+                         : m && m->razer ? "Razer model, but Windows shows no settings unit" : "no");
     return 0;
 }
 
@@ -1028,6 +1060,743 @@ static int cmd_zoom_preset(const Camera *cam, int argc, char **argv) {
     return 0;
 }
 
+
+/* ---------- razer: the Kiyo Pro / Pro Ultra settings unit (same bytes as the Mac) ---------- */
+static const long ISO_STEPS[] = {100, 200, 400, 800, 1600, 3200, 6400};
+
+static int on_off(const char *v, int *out) {
+    if (!v) return 0;
+    if (!strcmp(v, "on") || !strcmp(v, "1")) { *out = 1; return 1; }
+    if (!strcmp(v, "off") || !strcmp(v, "0")) { *out = 0; return 1; }
+    return 0;
+}
+
+static void put(BYTE *cmd, const BYTE *c, size_t n) { memcpy(cmd, c, n); }
+
+/* Kiyo Pro Ultra: one 8-byte command. 1 on success, 0 on a bad value (message printed). */
+static int razer_bytes(const char *what, const char *v, BYTE cmd[8]) {
+    int b;
+    memset(cmd, 0, 8);
+    if (!what) return 0;
+    if (!strcmp(what, "mirror") && on_off(v, &b)) { BYTE c[] = {0xC0, 0x0E, 0x03, (BYTE)b}; put(cmd, c, 4); return 1; }
+    if (!strcmp(what, "denoise-3d") && on_off(v, &b)) { BYTE c[] = {0xC0, 0x0E, 0x01, (BYTE)b}; put(cmd, c, 4); return 1; }
+    if (!strcmp(what, "denoise-2d") && on_off(v, &b)) { BYTE c[] = {0xC0, 0x0E, 0x02, (BYTE)b}; put(cmd, c, 4); return 1; }
+    if (!strcmp(what, "lens-correction") && on_off(v, &b)) { BYTE c[] = {0xFF, 0x01, (BYTE)b, 0x03}; put(cmd, c, 4); return 1; }
+    if (!strcmp(what, "face-focus") && on_off(v, &b)) { BYTE c[] = {0xC0, 0x0A, 0x01, (BYTE)b}; put(cmd, c, 4); return 1; }
+    if (!strcmp(what, "metering") && v) {
+        int m = !strcmp(v, "average") ? 0 : !strcmp(v, "center") ? 1 : !strcmp(v, "face") ? 5 : -1;
+        if (m >= 0) { BYTE c[] = {0xC0, 0x0E, 0x04, (BYTE)m}; put(cmd, c, 4); return 1; }
+    }
+    if (!strcmp(what, "tracking") && v) {
+        int t = !strcmp(v, "responsive") ? 0 : !strcmp(v, "smooth") ? 1 : -1;
+        if (t >= 0) { BYTE c[] = {0xFF, 0x06, (BYTE)t}; put(cmd, c, 3); return 1; }
+    }
+    if (!strcmp(what, "ev") && v) {
+        char *e;
+        double d = strtod(v, &e);
+        long tenths = lround(d * 10);
+        if (!*e && e != v && tenths >= -30 && tenths <= 30) { BYTE c[] = {0xC0, 0x0E, 0x05, (BYTE)(tenths + 30)}; put(cmd, c, 4); return 1; }
+        fprintf(stderr, "kiyoctl: ev is -3.0 to 3.0 (face metering: -1.0 to 3.0)\n");
+        return 0;
+    }
+    if (!strcmp(what, "iso") && v) {
+        long iso = strtol(v, NULL, 10);
+        for (int i = 0; i < 7; i++) if (ISO_STEPS[i] == iso) { BYTE c[] = {0xC0, 0x09, 0x01, (BYTE)(i + 1)}; put(cmd, c, 4); return 1; }
+        fprintf(stderr, "kiyoctl: iso is one of 100 200 400 800 1600 3200 6400\n");
+        return 0;
+    }
+    if (!strcmp(what, "shutter") && v) {
+        char *e;
+        long us = strtol(v, &e, 10);
+        if (!*e && e != v && us >= 500 && us <= 100000) {
+            BYTE c[] = {0xC0, 0x09, 0x05, 0x00, (BYTE)(us >> 16), (BYTE)(us >> 8), (BYTE)us};
+            put(cmd, c, 7);
+            return 1;
+        }
+        fprintf(stderr, "kiyoctl: shutter is 500 to 100000 microseconds\n");
+        return 0;
+    }
+    fprintf(stderr, "kiyoctl: razer mirror|denoise-3d|denoise-2d|lens-correction|face-focus on|off,\n"
+                    "         metering average|center|face, tracking responsive|smooth, ev <-3.0..3.0>,\n"
+                    "         iso <100..6400>, shutter <500..100000 us>, save-to-camera --yes\n");
+    return 0;
+}
+
+/* Kiyo Pro (1532:0e05) lens commands. Field of view: medium and narrow write apply 0, then apply 1. */
+static const struct { const char *name; int deg; } PRO_FOV[] = {{"wide", 103}, {"medium", 90}, {"narrow", 80}};
+
+static int razer_pro_bytes(const char *what, const char *v, BYTE cmd[2][8]) {
+    int b;
+    memset(cmd, 0, 16);
+    if (what && !strcmp(what, "fov") && v)
+        for (int i = 0; i < 3; i++) {
+            if (strcmp(v, PRO_FOV[i].name)) continue;
+            BYTE c[] = {0xFF, 0x01, 0x00, 0x03, (BYTE)i};
+            put(cmd[0], c, 5);
+            if (!i) return 1;
+            put(cmd[1], c, 5);
+            cmd[1][2] = 0x01;
+            return 2;
+        }
+    if (what && !strcmp(what, "hdr") && on_off(v, &b)) { BYTE c[] = {0xFF, 0x02, (BYTE)b}; put(cmd[0], c, 3); return 1; }
+    if (what && !strcmp(what, "hdr-mode") && v) {
+        int h = !strcmp(v, "dark") ? 0 : !strcmp(v, "bright") ? 1 : -1;
+        if (h >= 0) { BYTE c[] = {0xFF, 0x07, (BYTE)h}; put(cmd[0], c, 3); return 1; }
+    }
+    if (what && !strcmp(what, "af") && v) {
+        int a = !strcmp(v, "responsive") ? 0 : !strcmp(v, "passive") ? 1 : -1;
+        if (a >= 0) { BYTE c[] = {0xFF, 0x06, (BYTE)a}; put(cmd[0], c, 3); return 1; }
+    }
+    fprintf(stderr, "kiyoctl: Kiyo Pro: razer fov wide|medium|narrow (103/90/80 degrees), hdr on|off,\n"
+                    "         hdr-mode dark|bright, af responsive|passive, save-to-camera --yes\n");
+    return 0;
+}
+
+/* Settings memory, not firmware. The Kiyo Pro takes the one store command; the Ultra a prepare and a store. */
+static const BYTE RAZER_SAVE_PREP[8] = {0xC0, 0x09, 0x0A}, RAZER_SAVE[8] = {0xC0, 0x03, 0xA8};
+
+/* One extension-unit request: selector sel, GET or SET, through the driver's KS property for that node. */
+static int xu_raw(const Camera *cam, ULONG sel, int get_it, BYTE *buf, ULONG len) {
+    KSP_NODE p;
+    memset(&p, 0, sizeof p);
+    p.Property.Set = RAZER_XU;
+    p.Property.Id = sel;
+    p.Property.Flags = (get_it ? KSPROPERTY_TYPE_GET : KSPROPERTY_TYPE_SET) | KSPROPERTY_TYPE_TOPOLOGY;
+    p.NodeId = cam->xu_node;
+    ULONG got = 0;
+    return SUCCEEDED(cam->ks->KsProperty((PKSPROPERTY)&p, sizeof p, buf, len, &got));
+}
+
+static int razer_send(const Camera *cam, const BYTE cmd[8]) {
+    BYTE out[8], reply[8] = {0};
+    memcpy(out, cmd, 8);
+    if (!xu_raw(cam, 1, 0, out, 8)) return 0;
+    xu_raw(cam, 2, 1, reply, 8); /* the answer; some commands send none */
+    return 1;
+}
+
+static void print_cmd(const BYTE cmd[8]) { for (int i = 0; i < 8; i++) printf("%02x%s", cmd[i], i < 7 ? " " : "\n"); }
+
+/* `kiyoctl razer --bytes [--pro] <setting> <value>` prints the command(s) and sends nothing (needs no camera). */
+static int cmd_razer_bytes(int pro, const char *what, const char *v) {
+    BYTE cmd[2][8];
+    if (!what) return 2;
+    if (!strcmp(what, "save-to-camera")) {
+        if (!pro) print_cmd(RAZER_SAVE_PREP);
+        print_cmd(RAZER_SAVE);
+        return 0;
+    }
+    int n = pro ? razer_pro_bytes(what, v, cmd) : razer_bytes(what, v, cmd[0]);
+    for (int i = 0; i < n; i++) print_cmd(cmd[i]);
+    return n ? 0 : 2;
+}
+
+static int cmd_razer(const Camera *cam, const char *what, const char *v) {
+    const Model *m = model_of(cam);
+    if (!m || !m->razer || !cam->has_xu) {
+        fprintf(stderr, "kiyoctl: %s has no Razer settings unit; only the Kiyo Pro (1532:0e05) and Kiyo Pro Ultra (1532:0e08) have them\n", m ? m->name : cam->name);
+        return 1;
+    }
+    BYTE cmd[2][8];
+    if (what && !strcmp(what, "save-to-camera")) {
+        if (!v || strcmp(v, "--yes")) { fprintf(stderr, "kiyoctl: save-to-camera stores the current settings in the camera's memory (not firmware); run it with --yes\n"); return 2; }
+        if ((m->razer == RAZER_ULTRA && !razer_send(cam, RAZER_SAVE_PREP)) || !razer_send(cam, RAZER_SAVE)) { fprintf(stderr, "kiyoctl: the camera refused save-to-camera\n"); return 1; }
+        printf("settings saved in the camera\n");
+        return 0;
+    }
+    if (!what) return 2;
+    int n = m->razer == RAZER_PRO ? razer_pro_bytes(what, v, cmd) : razer_bytes(what, v, cmd[0]);
+    if (!n) return 2;
+    for (int i = 0; i < n; i++)
+        if (!razer_send(cam, cmd[i])) { fprintf(stderr, "kiyoctl: the camera refused %s %s\n", what, v); return 1; }
+    if (m->razer == RAZER_PRO && !strcmp(what, "fov"))
+        for (int i = 0; i < 3; i++) if (!strcmp(v, PRO_FOV[i].name)) { printf("fov %s (about %d degrees, lens setting)\n", v, PRO_FOV[i].deg); return 0; }
+    printf("%s %s\n", what, v);
+    return 0;
+}
+
+/* ---------- guard: which camera ran, which app used it, in a log nobody can quietly edit ----------
+ *
+ * Same file format as the Mac: seq TAB time TAB event TAB detail TAB prev TAB hash, where hash = SHA-256 of the
+ * first five fields and prev the hash of the line before (64 zeros for the first). `kiyoctl guard verify` says
+ * where a changed, added or removed line breaks the chain. Nothing about the picture is recorded.
+ *
+ * Which app uses a camera comes from Windows itself: the camera privacy store (the same data Settings > Privacy >
+ * Camera shows as "currently in use"). Windows does not say which camera an app has open, only that it uses one.
+ */
+#define GUARD_ZERO "0000000000000000000000000000000000000000000000000000000000000000"
+
+static void guard_path(char *buf, size_t n) {
+    const char *e = getenv("KIYOCTL_GUARD_LOG");
+    if (e && *e) snprintf(buf, n, "%s", e);
+    else snprintf(buf, n, "%s\\.kiyoctl-guard.log", getenv("USERPROFILE") ? getenv("USERPROFILE") : ".");
+}
+
+static void hex32(const BYTE d[32], char out[65]) { for (int i = 0; i < 32; i++) snprintf(out + 2 * i, 3, "%02x", d[i]); }
+
+static void sha256_hex(const char *s, char out[65]) {
+    BYTE d[32] = {0};
+    BCryptHash(BCRYPT_SHA256_ALG_HANDLE, NULL, 0, (PUCHAR)s, (ULONG)strlen(s), d, 32);
+    hex32(d, out);
+}
+
+static int file_sha256_hex(const char *path, char out[65]) {
+    FILE *f = fopen(path, "rb");
+    if (!f) return 0;
+    BCRYPT_HASH_HANDLE h = NULL;
+    if (BCryptCreateHash(BCRYPT_SHA256_ALG_HANDLE, &h, NULL, 0, NULL, 0, 0) != 0) { fclose(f); return 0; }
+    static BYTE buf[65536];
+    size_t r;
+    while ((r = fread(buf, 1, sizeof buf, f)) > 0) BCryptHashData(h, buf, (ULONG)r, 0);
+    int err = ferror(f);
+    fclose(f);
+    BYTE d[32];
+    BCryptFinishHash(h, d, 32, 0);
+    BCryptDestroyHash(h);
+    if (err) return 0;
+    hex32(d, out);
+    return 1;
+}
+
+static void clean_field(char *s) { for (; *s; s++) if (*s == '\t' || *s == '\n' || *s == '\r') *s = ' '; }
+
+static int guard_fields(char *line, char *f[6]) {
+    int n = 0;
+    line[strcspn(line, "\r\n")] = 0;
+    for (char *p = line; n < 6; n++) {
+        f[n] = p;
+        char *t = strchr(p, '\t');
+        if (!t) { n++; break; }
+        *t = 0;
+        p = t + 1;
+    }
+    return n;
+}
+
+static CRITICAL_SECTION guard_cs;
+static int guard_cs_ready, guard_notify;
+
+static DWORD WINAPI alert_box(LPVOID text) {
+    MessageBoxA(NULL, (const char *)text, "kiyoctl guard", MB_OK | MB_ICONWARNING | MB_SETFOREGROUND | MB_TOPMOST);
+    free(text);
+    return 0;
+}
+static void guard_alert(const char *text) {
+    if (!guard_notify) return;
+    HANDLE t = CreateThread(NULL, 0, alert_box, _strdup(text), 0, NULL); /* the watch keeps running under the box */
+    if (t) CloseHandle(t);
+}
+
+/* Append one event. The whole-file lock keeps two guards (or a guard and a test) from forking the chain. */
+static int guard_append(const char *event, const char *detail_in) {
+    char path[1024], last[2048] = "", detail[1024], ts[40], body[1400], hash[65], prev[65] = GUARD_ZERO;
+    long seq = 1;
+    if (!guard_cs_ready) { InitializeCriticalSection(&guard_cs); guard_cs_ready = 1; }
+    guard_path(path, sizeof path);
+    snprintf(detail, sizeof detail, "%s", detail_in ? detail_in : "");
+    clean_field(detail);
+    EnterCriticalSection(&guard_cs);
+    HANDLE h = CreateFileA(path, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    OVERLAPPED ov;
+    memset(&ov, 0, sizeof ov);
+    if (h == INVALID_HANDLE_VALUE || !LockFileEx(h, LOCKFILE_EXCLUSIVE_LOCK, 0, MAXDWORD, MAXDWORD, &ov)) {
+        fprintf(stderr, "kiyoctl: cannot write %s (error %lu)\n", path, GetLastError());
+        if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
+        LeaveCriticalSection(&guard_cs);
+        return 0;
+    }
+    LARGE_INTEGER size;
+    GetFileSizeEx(h, &size);
+    if (size.QuadPart > 0) {
+        LONGLONG from = size.QuadPart > (LONGLONG)sizeof last - 1 ? size.QuadPart - (LONGLONG)sizeof last + 1 : 0;
+        LARGE_INTEGER at;
+        at.QuadPart = from;
+        SetFilePointerEx(h, at, NULL, FILE_BEGIN);
+        DWORD got = 0;
+        ReadFile(h, last, (DWORD)(sizeof last - 1), &got, NULL);
+        last[got] = 0;
+        char *e = last + strlen(last);
+        while (e > last && (e[-1] == '\n' || e[-1] == '\r')) *--e = 0;
+        char *l = strrchr(last, '\n');
+        char *f[6];
+        if (guard_fields(l ? l + 1 : last, f) == 6) { seq = atol(f[0]) + 1; snprintf(prev, sizeof prev, "%s", f[5]); }
+    }
+    time_t now = time(NULL);
+    struct tm tm;
+    localtime_s(&tm, &now);
+    long off = 0;
+    { struct tm g; gmtime_s(&g, &now); g.tm_isdst = tm.tm_isdst; off = (long)difftime(mktime(&tm), mktime(&g)) / 60; }
+    strftime(ts, sizeof ts, "%Y-%m-%dT%H:%M:%S", &tm);
+    snprintf(ts + strlen(ts), sizeof ts - strlen(ts), "%c%02ld%02ld", off < 0 ? '-' : '+', labs(off) / 60, labs(off) % 60);
+    snprintf(body, sizeof body, "%ld\t%s\t%s\t%s\t%s", seq, ts, event, detail, prev);
+    sha256_hex(body, hash);
+    char out[1500];
+    int len = snprintf(out, sizeof out, "%s\t%s\n", body, hash);
+    LARGE_INTEGER zero;
+    zero.QuadPart = 0;
+    SetFilePointerEx(h, zero, NULL, FILE_END);
+    DWORD wrote = 0;
+    WriteFile(h, out, (DWORD)len, &wrote, NULL);
+    UnlockFileEx(h, 0, MAXDWORD, MAXDWORD, &ov);
+    CloseHandle(h);
+    printf("%s  %-14s %s\n", ts, event, detail);
+    fflush(stdout);
+    LeaveCriticalSection(&guard_cs);
+    return wrote == (DWORD)len;
+}
+
+static int cmd_guard_verify(void) {
+    char path[1024], line[4096], expect[65] = GUARD_ZERO, last[65] = GUARD_ZERO;
+    guard_path(path, sizeof path);
+    FILE *f = fopen(path, "rb");
+    if (!f) { fprintf(stderr, "kiyoctl: no guard log at %s yet (run: kiyoctl guard)\n", path); return 1; }
+    long n = 0;
+    while (fgets(line, sizeof line, f)) {
+        n++;
+        char copy[4096], *fl[6], body[4096], hash[65];
+        snprintf(copy, sizeof copy, "%s", line);
+        const char *why = NULL;
+        if (guard_fields(copy, fl) != 6) why = "not a guard line";
+        else if (atol(fl[0]) != n) why = "line number is wrong (a line was added or removed)";
+        else if (strcmp(fl[4], expect)) why = "does not follow the line before it";
+        else {
+            snprintf(body, sizeof body, "%s\t%s\t%s\t%s\t%s", fl[0], fl[1], fl[2], fl[3], fl[4]);
+            sha256_hex(body, hash);
+            if (strcmp(hash, fl[5])) why = "was changed after it was written";
+        }
+        if (why) {
+            printf("BROKEN at line %ld of %s: %s\n", n, path, why);
+            fclose(f);
+            return 1;
+        }
+        snprintf(expect, sizeof expect, "%s", fl[5]);
+        snprintf(last, sizeof last, "%s", fl[5]);
+    }
+    fclose(f);
+    printf("ok: %ld entries, chain intact\nlast hash %s (keep it elsewhere to also catch a cut-off end)\n", n, last);
+    return 0;
+}
+
+static int cmd_guard_log(const char *count) {
+    char path[1024], line[4096];
+    guard_path(path, sizeof path);
+    FILE *f = fopen(path, "rb");
+    if (!f) { fprintf(stderr, "kiyoctl: no guard log at %s yet (run: kiyoctl guard)\n", path); return 1; }
+    long total = 0, want = count ? atol(count) : 0;
+    while (fgets(line, sizeof line, f)) total++;
+    rewind(f);
+    for (long i = 0; fgets(line, sizeof line, f); i++) {
+        char *fl[6];
+        if (want > 0 && i < total - want) continue;
+        if (guard_fields(line, fl) == 6) printf("%s  %-14s %s\n", fl[1], fl[2], fl[3]);
+    }
+    fclose(f);
+    return 0;
+}
+
+/* --- apps using a camera, from Windows' camera privacy store --- */
+#define CONSENT L"Software\\Microsoft\\Windows\\CurrentVersion\\CapabilityAccessManager\\ConsentStore\\webcam"
+
+/* Short app name: a packaged app's name, or a desktop app's file name ("C:#Program Files#x#Teams.exe" -> Teams.exe). */
+static void app_short(const wchar_t *key, char *out, size_t n) {
+    const wchar_t *p = wcsrchr(key, L'#');
+    WideCharToMultiByte(CP_UTF8, 0, p ? p + 1 : key, -1, out, (int)n, NULL, NULL);
+}
+
+typedef struct { char name[160]; char key[600]; int on; ULONGLONG last; char allow[16]; } AppUse;
+
+static int read_apps_in(HKEY root, const wchar_t *sub, AppUse *out, int n, int max) {
+    HKEY k;
+    if (RegOpenKeyExW(root, sub, 0, KEY_READ, &k) != ERROR_SUCCESS) return n;
+    wchar_t name[512];
+    for (DWORD i = 0; n < max; i++) {
+        DWORD nl = 512;
+        if (RegEnumKeyExW(k, i, name, &nl, NULL, NULL, NULL, NULL) != ERROR_SUCCESS) break;
+        if (!wcscmp(name, L"NonPackaged")) continue;
+        HKEY a;
+        if (RegOpenKeyExW(k, name, 0, KEY_READ, &a) != ERROR_SUCCESS) continue;
+        ULONGLONG start = 0, stop = 0;
+        DWORD sz = sizeof start;
+        RegQueryValueExW(a, L"LastUsedTimeStart", NULL, NULL, (BYTE *)&start, &sz);
+        sz = sizeof stop;
+        RegQueryValueExW(a, L"LastUsedTimeStop", NULL, NULL, (BYTE *)&stop, &sz);
+        wchar_t val[32] = L"";
+        sz = sizeof val;
+        RegQueryValueExW(a, L"Value", NULL, NULL, (BYTE *)val, &sz);
+        RegCloseKey(a);
+        AppUse *u = &out[n++];
+        memset(u, 0, sizeof *u);
+        app_short(name, u->name, sizeof u->name);
+        WideCharToMultiByte(CP_UTF8, 0, name, -1, u->key, sizeof u->key, NULL, NULL);
+        u->on = start != 0 && stop == 0;
+        u->last = start > stop ? start : stop;
+        WideCharToMultiByte(CP_UTF8, 0, val, -1, u->allow, sizeof u->allow, NULL, NULL);
+    }
+    RegCloseKey(k);
+    return n;
+}
+static int read_apps(AppUse *out, int max) {
+    int n = read_apps_in(HKEY_CURRENT_USER, CONSENT, out, 0, max);
+    return read_apps_in(HKEY_CURRENT_USER, CONSENT L"\\NonPackaged", out, n, max);
+}
+
+/* --- cameras that are plugged in, by name (DirectShow's list: the one every desktop app sees) --- */
+static int camera_names(char names[][128], int max) {
+    int n = 0;
+    ICreateDevEnum *de = NULL;
+    IEnumMoniker *em = NULL;
+    if (FAILED(CoCreateInstance(CLSID_SystemDeviceEnum, NULL, CLSCTX_INPROC_SERVER, IID_ICreateDevEnum, (void **)&de))) return 0;
+    if (de->CreateClassEnumerator(CLSID_VideoInputDeviceCategory, &em, 0) != S_OK) { de->Release(); return 0; }
+    IMoniker *m;
+    while (n < max && em->Next(1, &m, NULL) == S_OK) {
+        IPropertyBag *bag = NULL;
+        if (SUCCEEDED(m->BindToStorage(NULL, NULL, IID_IPropertyBag, (void **)&bag))) {
+            VARIANT v;
+            VariantInit(&v);
+            if (SUCCEEDED(bag->Read(L"FriendlyName", &v, NULL)) && v.vt == VT_BSTR)
+                WideCharToMultiByte(CP_UTF8, 0, v.bstrVal, -1, names[n++], 128, NULL, NULL);
+            VariantClear(&v);
+            bag->Release();
+        }
+        m->Release();
+    }
+    em->Release();
+    de->Release();
+    return n;
+}
+
+/* An app started using a camera: if %USERPROFILE%\.kiyoctl.d\<app> exists, load it (same as the Mac). */
+static volatile ULONGLONG quiet_until; /* our own profile load is not a "setting changed" */
+static void profile_hook(const char *app) {
+    const char *home = getenv("USERPROFILE");
+    char path[1024], self[MAX_PATH], cmdl[2200], d[1300];
+    if (!home || !app[0] || app[0] == '.' || strpbrk(app, "\\/:")) return;
+    snprintf(path, sizeof path, "%s\\.kiyoctl.d\\%s", home, app);
+    if (GetFileAttributesA(path) == INVALID_FILE_ATTRIBUTES || !GetModuleFileNameA(NULL, self, MAX_PATH)) return;
+    quiet_until = GetTickCount64() + 15000;
+    snprintf(cmdl, sizeof cmdl, "\"%s\" load \"%s\"", self, path);
+    STARTUPINFOA si;
+    PROCESS_INFORMATION pi;
+    memset(&si, 0, sizeof si);
+    si.cb = sizeof si;
+    int ok = CreateProcessA(NULL, cmdl, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &si, &pi);
+    if (ok) { CloseHandle(pi.hThread); CloseHandle(pi.hProcess); }
+    snprintf(d, sizeof d, "app=%s; file=%s; started=%s", app, path, ok ? "yes" : "no");
+    guard_append("profile-loaded", d);
+}
+
+/* Settings: who changed one cannot be seen, only that it changed. Values an auto mode drives are skipped. */
+static int auto_driven(const char *name, const long *cur, const int *ok) {
+    long af = 0, ae = 0, awb = 0;
+    for (int c = 0; c < NCONTROLS; c++) {
+        if (!ok[c]) continue;
+        if (!strcmp(CONTROLS[c].name, "auto-focus")) af = cur[c];
+        if (!strcmp(CONTROLS[c].name, "auto-exposure-mode")) ae = cur[c];
+        if (!strcmp(CONTROLS[c].name, "auto-white-balance-temp")) awb = cur[c];
+    }
+    return (!strcmp(name, "focus-abs") && af == 1) || (!strcmp(name, "exposure-time-abs") && ae != 1) ||
+           (!strcmp(name, "gain") && ae != 1) || (!strcmp(name, "white-balance-temp") && awb == 1);
+}
+static void release_cams(Camera *cams, int n) {
+    for (int i = 0; i < n; i++) {
+        if (cams[i].cc) cams[i].cc->Release();
+        if (cams[i].pa) cams[i].pa->Release();
+        if (cams[i].ks) cams[i].ks->Release();
+    }
+}
+static DWORD WINAPI watch_settings(LPVOID unused) {
+    (void)unused;
+    CoInitializeEx(NULL, COINIT_MULTITHREADED);
+    static long last[NCONTROLS];
+    static int had[NCONTROLS];
+    int have = 0;
+    for (;;) {
+        Camera cams[16];
+        int n = find_cameras(cams, 16);
+        const Camera *k = NULL;
+        for (int i = 0; i < n && !k; i++) if (is_kiyo(&cams[i])) k = &cams[i];
+        if (k) {
+            long cur[NCONTROLS];
+            int ok[NCONTROLS];
+            char d[1500] = "";
+            for (int c = 0; c < NCONTROLS; c++) ok[c] = get(k, CONTROLS[c].name, GET_CUR, &cur[c]);
+            for (int c = 0; have && GetTickCount64() >= quiet_until && c < NCONTROLS; c++) {
+                if (!ok[c] || !had[c] || cur[c] == last[c] || auto_driven(CONTROLS[c].name, cur, ok)) continue;
+                size_t l = strlen(d);
+                snprintf(d + l, sizeof d - l, "%s%s %ld->%ld", l ? "; " : "", CONTROLS[c].name, last[c], cur[c]);
+            }
+            if (d[0]) {
+                guard_append("setting-changed", d);
+                char msg[300];
+                snprintf(msg, sizeof msg, "%s settings changed (%.150s). To put yours back: kiyoctl load", k->name, d);
+                guard_alert(msg);
+            }
+            memcpy(last, cur, sizeof last);
+            memcpy(had, ok, sizeof had);
+            have = 1;
+        } else have = 0;
+        release_cams(cams, n);
+        Sleep(3000);
+    }
+}
+
+static BOOL WINAPI guard_stop(DWORD sig) {
+    (void)sig;
+    guard_append("guard-stop", "");
+    ExitProcess(0);
+}
+
+static int cmd_guard(int notify) {
+    char path[1024], d[1400];
+    guard_notify = notify;
+    guard_path(path, sizeof path);
+    snprintf(d, sizeof d, "log=%s; notify=%s", path, notify ? "yes" : "no");
+    if (!guard_append("guard-start", d)) return 1;
+    SetConsoleCtrlHandler(guard_stop, TRUE);
+    static char cams[64][128], seen[64][128];
+    static AppUse apps[128], was[128];
+    int nseen = camera_names(seen, 64), nwas = read_apps(was, 128), on = 0;
+    for (int i = 0; i < nseen; i++) { snprintf(d, sizeof d, "camera=%s", seen[i]); guard_append("camera-present", d); }
+    for (int i = 0; i < nwas; i++) if (was[i].on) {
+        on++;
+        snprintf(d, sizeof d, "app=%s", was[i].name);
+        guard_append("app-on", d);
+    }
+    if (on) guard_append("camera-on", "apps already using a camera when guard started");
+    HANDLE t = CreateThread(NULL, 0, watch_settings, NULL, 0, NULL);
+    if (t) CloseHandle(t);
+    printf("guarding: %d camera(s); log %s (Ctrl-C to stop)\n", nseen, path);
+    fflush(stdout);
+    for (;;) {
+        Sleep(1000);
+        int nc = camera_names(cams, 64);
+        for (int i = 0; i < nc; i++) {
+            int old = 0;
+            for (int j = 0; j < nseen && !old; j++) old = !strcmp(cams[i], seen[j]);
+            if (!old) { snprintf(d, sizeof d, "camera=%s", cams[i]); guard_append("camera-added", d); }
+        }
+        for (int j = 0; j < nseen; j++) {
+            int still = 0;
+            for (int i = 0; i < nc && !still; i++) still = !strcmp(cams[i], seen[j]);
+            if (!still) { snprintf(d, sizeof d, "camera=%s", seen[j]); guard_append("camera-removed", d); }
+        }
+        memcpy(seen, cams, sizeof seen);
+        nseen = nc;
+        int na = read_apps(apps, 128), now_on = 0;
+        char list[1024] = "";
+        for (int i = 0; i < na; i++) {
+            int before = 0;
+            for (int j = 0; j < nwas; j++) if (!strcmp(apps[i].key, was[j].key)) before = was[j].on;
+            if (apps[i].on) {
+                now_on++;
+                size_t l = strlen(list);
+                snprintf(list + l, sizeof list - l, "%s%s", l ? "," : "", apps[i].name);
+            }
+            if (apps[i].on == before) continue;
+            snprintf(d, sizeof d, "app=%s", apps[i].name);
+            guard_append(apps[i].on ? "app-on" : "app-off", d);
+            if (apps[i].on) {
+                char msg[300];
+                snprintf(msg, sizeof msg, "%s started using a camera", apps[i].name);
+                guard_alert(msg);
+                profile_hook(apps[i].name);
+            }
+        }
+        if (!!now_on != !!on) {
+            snprintf(d, sizeof d, "apps=%s", now_on ? list : "-");
+            guard_append(now_on ? "camera-on" : "camera-off", d);
+        }
+        on = now_on;
+        memcpy(was, apps, sizeof was);
+        nwas = na;
+    }
+}
+
+/* --- selftest and verify: is the installed Kiyo Studio the one that was released? --- */
+static void exe_dir(char *out, size_t n) {
+    char p[MAX_PATH];
+    DWORD l = GetModuleFileNameA(NULL, p, MAX_PATH);
+    p[l < MAX_PATH ? l : MAX_PATH - 1] = 0;
+    char *s = strrchr(p, '\\');
+    if (s) *s = 0;
+    snprintf(out, n, "%s", p);
+}
+
+/* Authenticode: "signed", "not signed" or "BAD" (signed, but the signature does not check out). */
+static const char *signature(const char *path) {
+    wchar_t w[MAX_PATH];
+    MultiByteToWideChar(CP_UTF8, 0, path, -1, w, MAX_PATH);
+    WINTRUST_FILE_INFO fi;
+    memset(&fi, 0, sizeof fi);
+    fi.cbStruct = sizeof fi;
+    fi.pcwszFilePath = w;
+    WINTRUST_DATA wd;
+    memset(&wd, 0, sizeof wd);
+    wd.cbStruct = sizeof wd;
+    wd.dwUIChoice = WTD_UI_NONE;
+    wd.fdwRevocationChecks = WTD_REVOKE_NONE;
+    wd.dwUnionChoice = WTD_CHOICE_FILE;
+    wd.pFile = &fi;
+    wd.dwStateAction = WTD_STATEACTION_VERIFY;
+    wd.dwProvFlags = WTD_CACHE_ONLY_URL_RETRIEVAL; /* no network */
+    GUID act = WINTRUST_ACTION_GENERIC_VERIFY_V2;
+    LONG r = WinVerifyTrust(NULL, &act, &wd);
+    wd.dwStateAction = WTD_STATEACTION_CLOSE;
+    WinVerifyTrust(NULL, &act, &wd);
+    return r == 0 ? "signed" : r == TRUST_E_NOSIGNATURE ? "not signed" : "BAD";
+}
+
+static int cmd_guard_selftest(const char *dir_in) {
+    char dir[MAX_PATH], path[MAX_PATH + 64], a[65], b[65], pf[MAX_PATH], d[MAX_PATH + 128];
+    if (dir_in) snprintf(dir, sizeof dir, "%s", dir_in); else exe_dir(dir, sizeof dir);
+    const char *files[] = {"kiyoctl.exe", "kiyo-studio.exe", "kiyo-sharp.exe", "kiyo-vcam.dll"};
+    int bad = 0;
+    for (int i = 0; i < 4; i++) {
+        snprintf(path, sizeof path, "%s\\%s", dir, files[i]);
+        if (GetFileAttributesA(path) == INVALID_FILE_ATTRIBUTES) { printf("%-16s missing\n", files[i]); if (i < 2) bad++; continue; }
+        const char *sig = signature(path);
+        printf("%-16s signature: %s\n", files[i], sig);
+        if (!strcmp(sig, "BAD")) bad++;
+    }
+    /* The installed virtual camera (loaded by a Windows service) must be the copy that shipped with this one. */
+    GetEnvironmentVariableA("ProgramFiles", pf, MAX_PATH);
+    snprintf(path, sizeof path, "%s\\Kiyo Studio\\kiyo-vcam.dll", pf);
+    if (file_sha256_hex(path, a)) {
+        char mine[MAX_PATH + 32];
+        snprintf(mine, sizeof mine, "%s\\kiyo-vcam.dll", dir);
+        int same = file_sha256_hex(mine, b) && !strcmp(a, b);
+        printf("virtual camera   installed; same file as %s: %s\n", mine, same ? "yes" : "NO");
+        if (!same) bad++;
+    } else printf("virtual camera   not installed\n");
+    int ok = !bad;
+    printf("selftest: %s\n", ok ? "ok" : "FAILED");
+    snprintf(d, sizeof d, "result=%s; dir=%s", ok ? "ok" : "failed", dir);
+    guard_append("selftest", d);
+    return ok ? 0 : 1;
+}
+
+/* Check the files of an installed Kiyo Studio against a release's SHA256SUMS ("<sha256>  <file>" per line). The
+   zip's own line is skipped (it is the download, not a file here). */
+static int cmd_verify(int argc, char **argv) {
+    if (argc < 1) { fprintf(stderr, "kiyoctl: verify takes: <SHA256SUMS> [folder]\n"); return 2; }
+    char dir[MAX_PATH];
+    if (argc > 1) snprintf(dir, sizeof dir, "%s", argv[1]); else exe_dir(dir, sizeof dir);
+    FILE *f = fopen(argv[0], "rb");
+    if (!f) { fprintf(stderr, "kiyoctl: cannot read %s\n", argv[0]); return 2; }
+    char line[MAX_PATH + 128];
+    int checked = 0, bad = 0, ln = 0;
+    while (fgets(line, sizeof line, f)) {
+        ln++;
+        line[strcspn(line, "\r\n")] = 0;
+        if (!line[0]) continue;
+        char *name = line + 64;
+        int hex = strlen(line) > 66 && name[0] == ' ' && (name[1] == ' ' || name[1] == '*');
+        for (int i = 0; hex && i < 64; i++) if (!isxdigit((unsigned char)line[i])) hex = 0;
+        if (!hex) { fprintf(stderr, "kiyoctl: %s line %d is not \"<sha256>  <file>\"\n", argv[0], ln); fclose(f); return 2; }
+        *name = 0;
+        name += 2;
+        size_t nl = strlen(name);
+        if (nl > 4 && !_stricmp(name + nl - 4, ".zip")) continue;
+        if (strstr(name, "..") || strpbrk(name, ":\\/")) continue; /* only plain names in this folder */
+        char path[MAX_PATH * 2], got[65];
+        snprintf(path, sizeof path, "%s\\%s", dir, name);
+        checked++;
+        if (!file_sha256_hex(path, got)) { printf("MISSING  %s\n", name); bad++; }
+        else if (_stricmp(got, line)) { printf("CHANGED  %s\n", name); bad++; }
+    }
+    fclose(f);
+    if (!checked) { fprintf(stderr, "kiyoctl: %s lists no Kiyo Studio files\n", argv[0]); return 2; }
+    int ok = !bad;
+    printf("verify: %d files, %d changed or missing: %s\n", checked, bad, ok ? "ok" : "FAILED");
+    char d[MAX_PATH + 64];
+    snprintf(d, sizeof d, "result=%s; files=%d; bad=%d; dir=%s", ok ? "ok" : "failed", checked, bad, dir);
+    guard_append("verify", d);
+    return ok ? 0 : 1;
+}
+
+/* --- privacy: Kiyo Studio's kill switch. On: Studio closes the real camera, and the "Kiyo Studio" virtual camera
+   shows a black "Camera off" picture. Studio reads [studio] privacy in %USERPROFILE%\.kiyo-studio and answers
+   with privacy-seen, so we know it took effect (not just that we asked). --- */
+static void studio_ini(char *out, size_t n) { snprintf(out, n, "%s\\.kiyo-studio", getenv("USERPROFILE") ? getenv("USERPROFILE") : "."); }
+static int studio_running(void) {
+    HANDLE m = OpenMutexA(SYNCHRONIZE, FALSE, "Local\\KiyoStudioOneInstance");
+    if (m) CloseHandle(m);
+    return m != NULL;
+}
+static int cmd_privacy(int argc, char **argv) {
+    const char *arg = argc > 0 ? argv[0] : "status", *via = "cli";
+    for (int i = 1; i + 1 < argc; i++) if (!strcmp(argv[i], "--via")) via = argv[i + 1];
+    char ini[MAX_PATH];
+    studio_ini(ini, sizeof ini);
+    int cur = (int)GetPrivateProfileIntA("studio", "privacy", 0, ini), on;
+    if (!strcmp(arg, "on")) on = 1;
+    else if (!strcmp(arg, "off")) on = 0;
+    else if (!strcmp(arg, "toggle")) on = !cur;
+    else if (!strcmp(arg, "status")) { printf("%s\n", cur ? "on" : "off"); return 0; }
+    else { fprintf(stderr, "kiyoctl: privacy takes on, off, toggle or status\n"); return 2; }
+    WritePrivateProfileStringA("studio", "privacy", on ? "1" : "0", ini);
+    const char *took = "studio-closed";
+    if (studio_running()) {
+        took = "no-answer";
+        for (int i = 0; i < 40; i++) {
+            if ((int)GetPrivateProfileIntA("studio", "privacy-seen", -1, ini) == on) { took = on ? "on" : "off"; break; }
+            Sleep(50);
+        }
+    }
+    char d[200];
+    snprintf(d, sizeof d, "studio=%s; via=%s", took, via);
+    guard_append(on ? "privacy-on" : "privacy-off", d);
+    if (!strcmp(took, "no-answer")) { fprintf(stderr, "kiyoctl: Kiyo Studio did not switch (no answer in 2 s)\n"); return 1; }
+    if (!strcmp(took, "studio-closed"))
+        printf("Kiyo Studio camera is %s (Studio is closed, so no app gets a picture now; it starts %s)\n", on ? "OFF" : "ON", on ? "off" : "on");
+    else printf("Kiyo Studio camera is %s\n", on ? "OFF: apps get a black \"Camera off\" picture; the real camera is closed" : "ON");
+    return 0;
+}
+
+/* --- allow: which apps may use a camera. Windows keeps this list itself (Settings > Privacy & security > Camera);
+   kiyoctl shows it with each app's last use, and opens that page to change it. --- */
+static int cmd_allow(int argc, char **argv) {
+    const char *sub = argc > 0 ? argv[0] : "list";
+    if (strcmp(sub, "list")) {
+        printf("Windows decides which apps may use the camera: opening Settings > Privacy & security > Camera.\n");
+        ShellExecuteA(NULL, "open", "ms-settings:privacy-webcam", NULL, NULL, SW_SHOWNORMAL);
+        return 0;
+    }
+    static AppUse apps[256];
+    int n = read_apps(apps, 256);
+    HKEY k;
+    wchar_t v[32] = L"";
+    DWORD sz = sizeof v;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, CONSENT, 0, KEY_READ, &k) == ERROR_SUCCESS) { RegQueryValueExW(k, L"Value", NULL, NULL, (BYTE *)v, &sz); RegCloseKey(k); }
+    printf("camera for apps: %ls (Windows setting)\n", v[0] ? v : L"Allow");
+    printf("%-6s %-8s %-20s %s\n", "now", "allowed", "last used", "app");
+    for (int i = 0; i < n; i++) {
+        char when[32] = "-";
+        if (apps[i].last) {
+            FILETIME ft, lt;
+            SYSTEMTIME st;
+            ft.dwLowDateTime = (DWORD)apps[i].last;
+            ft.dwHighDateTime = (DWORD)(apps[i].last >> 32);
+            FileTimeToLocalFileTime(&ft, &lt);
+            FileTimeToSystemTime(&lt, &st);
+            snprintf(when, sizeof when, "%04d-%02d-%02d %02d:%02d", st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute);
+        }
+        printf("%-6s %-8s %-20s %s\n", apps[i].on ? "IN USE" : "", apps[i].allow[0] ? apps[i].allow : "-", when, apps[i].name);
+    }
+    return 0;
+}
+
+static int cmd_guard_main(int argc, char **argv) {
+    const char *sub = argc > 0 ? argv[0] : NULL;
+    if (!sub || !strcmp(sub, "--notify")) return cmd_guard(sub != NULL);
+    if (!strcmp(sub, "verify")) return cmd_guard_verify();
+    if (!strcmp(sub, "log")) return cmd_guard_log(argc > 1 ? argv[1] : NULL);
+    if (!strcmp(sub, "selftest")) return cmd_guard_selftest(argc > 1 ? argv[1] : NULL);
+    if (!strcmp(sub, "note") && argc > 1) return guard_append("note", argv[1]) ? 0 : 1; /* used by tests */
+    fprintf(stderr, "kiyoctl: guard takes: (nothing), --notify, verify, log [n], selftest [folder]\n");
+    return 2;
+}
+
 static void usage(void) {
     printf(
         "kiyoctl %s - control a Razer Kiyo (or any UVC webcam) on Windows\n\n"
@@ -1055,11 +1824,19 @@ static void usage(void) {
         "  kiyoctl models               the Razer Kiyo models kiyoctl knows\n"
         "  kiyoctl fov [wide|medium|narrow]  field of view through zoom\n"
         "  kiyoctl pantilt [<pan> <tilt> | center]  move the digital pan/tilt (degrees)\n"
-        "  kiyoctl zoom-preset <1-5> [save] | list  keep and recall zoom + pan/tilt\n\n"
+        "  kiyoctl zoom-preset <1-5> [save] | list  keep and recall zoom + pan/tilt\n"
+        "  kiyoctl razer <setting> <v>  Kiyo Pro: fov wide|medium|narrow, hdr on|off, hdr-mode dark|bright,\n"
+        "                               af responsive|passive. Kiyo Pro Ultra: mirror, denoise-3d|2d,\n"
+        "                               lens-correction, face-focus on|off, metering, tracking, ev, iso,\n"
+        "                               shutter. save-to-camera --yes keeps them across a replug\n"
+        "  kiyoctl razer --bytes [--pro] <setting> <v>  print the command bytes, send nothing\n"
+        "  kiyoctl guard [--notify]     log every camera plug, app start/stop and setting change\n"
+        "  kiyoctl guard verify | log [n] | selftest [folder]  check the log chain, show it, check the install\n"
+        "  kiyoctl privacy on|off|toggle|status  Kiyo Studio kill switch: apps get \"Camera off\"\n"
+        "  kiyoctl allow [list]         apps and their camera permission (Windows' own list)\n"
+        "  kiyoctl verify <SHA256SUMS> [folder]  check the installed files against a release\n\n"
         "  -d <n | vid:pid>             pick a camera (default: a Razer Kiyo, else the first)\n\n"
-        "Works while another app is using the camera. Changes no firmware.\n"
-        "Not in the Windows version yet: razer, guard, privacy, allow, verify\n"
-        "(see docs/PARITY.md).\n", VERSION);
+        "Works while another app is using the camera. Changes no firmware.\n", VERSION);
 }
 
 int main(int argc, char **argv) {
@@ -1069,9 +1846,17 @@ int main(int argc, char **argv) {
     const char *cmd = a < argc ? argv[a++] : "help";
     if (!strcmp(cmd, "help") || !strcmp(cmd, "-h") || !strcmp(cmd, "--help")) { usage(); return 0; }
     if (!strcmp(cmd, "version") || !strcmp(cmd, "--version")) { printf("%s\n", VERSION); return 0; }
-    const char *later[] = {"razer", "guard", "privacy", "allow", "verify"};
-    for (size_t i = 0; i < sizeof later / sizeof later[0]; i++)
-        if (!strcmp(cmd, later[i])) { fprintf(stderr, "kiyoctl: '%s' is not in the Windows version yet (see docs/PARITY.md)\n", cmd); return 2; }
+    if (!strcmp(cmd, "razer") && a < argc && !strcmp(argv[a], "--bytes")) {
+        int pro = a + 1 < argc && !strcmp(argv[a + 1], "--pro"), b = a + 1 + pro;
+        return cmd_razer_bytes(pro, b < argc ? argv[b] : NULL, b + 1 < argc ? argv[b + 1] : NULL);
+    }
+    if (!strcmp(cmd, "verify")) return cmd_verify(argc - a, argv + a);
+    if (!strcmp(cmd, "privacy")) return cmd_privacy(argc - a, argv + a);
+    if (!strcmp(cmd, "allow")) return cmd_allow(argc - a, argv + a);
+    if (!strcmp(cmd, "guard")) {
+        if (FAILED(CoInitializeEx(NULL, COINIT_MULTITHREADED))) { fprintf(stderr, "kiyoctl: cannot start COM\n"); return 1; }
+        return cmd_guard_main(argc - a, argv + a);
+    }
 
     if (!strcmp(cmd, "models")) return cmd_models();
     if (FAILED(CoInitializeEx(NULL, COINIT_MULTITHREADED))) { fprintf(stderr, "kiyoctl: cannot start COM\n"); return 1; }
@@ -1122,6 +1907,7 @@ int main(int argc, char **argv) {
     if (!strcmp(cmd, "pantilt")) return cmd_pantilt(cam, x, y);
     if (!strcmp(cmd, "fov")) return cmd_fov(cam, x);
     if (!strcmp(cmd, "zoom-preset")) return cmd_zoom_preset(cam, argc - a, argv + a);
+    if (!strcmp(cmd, "razer")) return cmd_razer(cam, x, y);
     if (!strcmp(cmd, "get") && x) {
         long v;
         if (!find_control(x)) { fprintf(stderr, "kiyoctl: unknown control '%s' (see: kiyoctl show)\n", x); return 2; }
