@@ -67,6 +67,10 @@ a Razer Kiyo, 2026-12-05 (the camera picture is blurred for privacy):
 |---|---|
 | <img src="assets/studio-win.png" alt="Kiyo Studio on Windows: live preview of the Razer Kiyo, RAZER KIYO tab with auto switches and sliders, profile bar with SAVE, REVERT, RESET" width="100%"> | <img src="assets/studio-win-straight.png" alt="Kiyo Studio on Windows: PRESETS tab with zoom presets, STRAIGHT LENS, AUTOFOCUS, SCREEN and CAMERA DEFAULTS; status line shows kiyoctl's straight result" width="100%"> |
 
+| STYLE effects live: crown skin, peace gesture with stars, auto focus on (2026-12-06, daylight) |
+|---|
+| <img src="assets/studio-win-fx.jpg" alt="Kiyo Studio on Windows: live Razer Kiyo picture with the crown skin on the owner's head, a peace gesture firing stars, and the chips FOCUS AUTO, FOLLOW ME, SKIN CROWN and DETECTION" width="100%"> |
+
 Tested live on the MSI: moving the Brightness slider set the camera from 128 to 60 (read back with
 `kiyoctl show --json`), REVERT put it back to 128, and STRAIGHT LENS paused the preview, ran `kiyoctl straight`
 (6 tries; the lens landed crooked on a plain wall, which the status line says) and brought the preview back.

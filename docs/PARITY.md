@@ -95,16 +95,18 @@ The video effects run the models on their own thread, so a slow model pass never
 drawing runs on a pool of worker threads that start once (Studio 0.5.0; it was 9 thread starts a frame). Engine time
 a frame at 1080p, from Studio's opt-in perf log (`KIYO_PERF=1`), 2026-12-06:
 
-| Setting | Engine ms a frame, before the pool | After | Camera fps, effects off and on |
+| Setting | Engine ms a frame, before the pool | After | Camera fps in daylight, before and after |
 |---|---|---|---|
-| Background blur | 12 | 7-8 | 15 and 15 (dark room: the camera's own limit) |
-| All on: aurora, eye contact, crown, every gesture, skin metrics | 4-20 | 6 | 15 and 15 |
+| Effects off | 0 | 0 | 30 and 30 |
+| Background blur | 12 | 7-8 | about 22 and about 21 |
+| All on: aurora, eye contact, crown, every gesture, skin metrics | 4-20 | 9-11 (a person in view) | about 18 and about 18 |
+| Crown, follow me, every gesture (the README shot) | n/a | 0-11 | 20-31 |
 
-Before the pool, in daylight, the camera gave 30 fps with effects off, about 22 with blur and about 18 with all on.
-The after run was at dawn in a dark room, where the camera itself sends 15 fps, so the after fps still needs a
-daylight run.
+The pool made the engine faster, but the camera fps did not go up. With effects on the frame rate is held back by
+something other than the engine's drawing; the model pass (below) is the likely cause, and that is a follow-up.
+The earlier 15 fps numbers were a dark room at dawn, where the camera itself sends 15 fps.
 
-Model pass: 12 ms for the mask alone, 40-47 ms for face, hands and mask together (about 20 updates a second).
+Model pass: 12 ms for the mask alone, 40-65 ms for face, hands and mask together (about 20 updates a second).
 
 ## How the controls map
 
