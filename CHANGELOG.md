@@ -1,5 +1,15 @@
 # Changelog
 
+## Kiyo Studio 0.1.0 - 2026-12-05
+
+- New `kiyo-studio.exe`: the Mac Studio window on Windows (Win32, GDI and Media Foundation; no extra libraries).
+  Live preview (largest mode up to 1080p at 24 fps or more), EFFECTS > RAZER KIYO and PRESETS, CAMERA > CAMERAS
+  and CAPABILITIES, the APP tab, profiles (SAVE, REVERT, RESET) and the terms screen. Every change runs `kiyoctl.exe`.
+- Window settings go in `%USERPROFILE%\.kiyo-studio`; no registry keys. Terms version 2 names the new files.
+- Live on the MSI with a Razer Kiyo: preview 1920x1080 at 30 fps, Brightness slider 128 to 60 and REVERT back to
+  128 (read back with `kiyoctl show --json`), STRAIGHT LENS paused the preview, ran 6 tries and resumed it.
+- CI runs `kiyo-studio.exe --version` and checks the built-in terms; release zips now include `kiyo-studio.exe`.
+
 ## 0.4.1 - 2026-12-05
 
 - Glare-aware sharpness: `kiyo-sharp` (and so `kiyoctl autofocus` and `straight`) leaves out blown-out pixels

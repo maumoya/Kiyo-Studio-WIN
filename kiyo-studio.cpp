@@ -1,0 +1,1389 @@
+/*
+ * Kiyo Studio for Windows: the Studio window of the Mac app, built on plain Win32 + GDI.
+ * Live preview through Media Foundation; every camera change runs kiyoctl.exe (next to this
+ * program), the same way the Mac app drives its own kiyoctl. No installer, no admin rights.
+ * Unofficial. Not affiliated with or endorsed by Razer Inc.
+ */
+#define WIN32_LEAN_AND_MEAN
+#define _CRT_SECURE_NO_WARNINGS
+#ifndef UNICODE
+#define UNICODE
+#endif
+#ifndef _UNICODE
+#define _UNICODE
+#endif
+#include <windows.h>
+#include <windowsx.h>
+#include <shellapi.h>
+#include <shlobj.h>
+#include <mfapi.h>
+#include <mfidl.h>
+#include <mfreadwrite.h>
+#include <mferror.h>
+#include <math.h>
+#include <stdio.h>
+#include <string.h>
+#include <wchar.h>
+#include <atomic>
+#include <condition_variable>
+#include <deque>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <vector>
+
+#pragma comment(lib, "user32.lib")
+#pragma comment(lib, "gdi32.lib")
+#pragma comment(lib, "shell32.lib")
+#pragma comment(lib, "ole32.lib")
+#pragma comment(lib, "advapi32.lib")
+#pragma comment(lib, "mfplat.lib")
+#pragma comment(lib, "mf.lib")
+#pragma comment(lib, "mfreadwrite.lib")
+#pragma comment(lib, "mfuuid.lib")
+
+#define APP_VERSION L"0.1.0"
+#define IDR_TERMS 101
+#define WM_APP_FRAME (WM_APP + 1)
+#define WM_APP_LINE (WM_APP + 2)
+#define WM_APP_SHOW (WM_APP + 3)
+#define WM_APP_LIST (WM_APP + 4)
+#define WM_APP_JOBDONE (WM_APP + 5)
+#define WM_APP_PREVIEW (WM_APP + 6)
+#define TIMER_DEBOUNCE 1
+#define TIMER_TICK 2
+
+/* ---------- theme (Theme.swift) ---------- */
+static COLORREF hex(unsigned v) { return RGB((v >> 16) & 0xFF, (v >> 8) & 0xFF, v & 0xFF); }
+static const COLORREF C_CANVAS = hex(0x090B0A), C_SURFACE = hex(0x0E1210), C_RAISED = hex(0x141A16),
+                      C_BORDER = hex(0x202922), C_NEON = hex(0x44D62C), C_GLOW = hex(0xA4FF94),
+                      C_TEXT = hex(0xF1F7F2), C_SECOND = hex(0x8E9B91), C_DANGER = hex(0xFF4655),
+                      C_GRID = hex(0x0D130F);
+
+/* ---------- state ---------- */
+struct Ctl { std::string name; long value = 0, min = 0, max = 0, def = 0; bool has_range = false, has_def = false; };
+struct Cam { int index; std::wstring usb, name; };
+
+static HWND g_wnd;
+static HINSTANCE g_inst;
+static double g_scale = 1.0;
+static HFONT f_title, f_ui, f_uib, f_small, f_mono, f_monob, f_monos;
+static std::wstring g_dir;              /* folder of this exe */
+static std::wstring g_terms;            /* embedded TERMS.md */
+static int g_terms_version = 1;
+static bool g_terms_open = false;
+static int g_terms_scroll = 0;
+
+static std::vector<Ctl> g_ctl;          /* last kiyoctl show --json */
+static std::wstring g_camname, g_usb;   /* driven camera */
+static std::vector<Cam> g_cams;         /* kiyoctl list */
+static std::atomic<int> g_pick{-1};                 /* -1 = kiyoctl's own pick (a Razer Kiyo, else the first) */
+static bool g_show_ok = false, g_show_done = false;
+
+static std::wstring g_msg = L"Starting\x2026";
+static bool g_msg_bad = false;
+static std::wstring g_tab = L"EFFECTS", g_sub_cam = L"CAMERAS", g_sub_fx = L"RAZER KIYO";
+static int g_scroll = 0, g_scroll_max = 0;
+static bool g_mirror = true;
+static bool g_unsaved = false;
+static std::wstring g_profile = L"Default";
+static std::vector<std::wstring> g_profiles;
+
+/* pending slider writes, sent after 120 ms of quiet (the Mac's 0.12 s debounce) */
+static std::vector<std::pair<std::string, long>> g_pending;
+
+/* ---------- preview (Media Foundation) ---------- */
+static std::mutex g_fmx;
+static std::vector<BYTE> g_frame;       /* top-down BGRA */
+static int g_fw = 0, g_fh = 0;
+static double g_fps = 0;
+static std::atomic<bool> g_cap_run{false}, g_frame_posted{false};
+static std::thread g_cap;
+static std::wstring g_cap_err;
+static bool g_paused = false;           /* camera handed to kiyoctl (straight, autofocus) */
+static std::wstring g_pause_why;
+
+static std::wstring widen(const std::string &s) {
+    if (s.empty()) return L"";
+    int n = MultiByteToWideChar(CP_UTF8, 0, s.data(), (int)s.size(), NULL, 0);
+    std::wstring w((size_t)n, L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, s.data(), (int)s.size(), &w[0], n);
+    return w;
+}
+
+static bool usb_match(const wchar_t *link, const std::wstring &usb) {
+    if (usb.size() != 9) return false;
+    wchar_t want[32];
+    swprintf(want, 32, L"vid_%ls&pid_%ls", usb.substr(0, 4).c_str(), usb.substr(5, 4).c_str());
+    std::wstring l(link), w(want);
+    for (auto &c : l) c = (wchar_t)towlower(c);
+    for (auto &c : w) c = (wchar_t)towlower(c);
+    return l.find(w) != std::wstring::npos;
+}
+
+static void capture_loop(std::wstring usb) {
+    HRESULT hr = CoInitializeEx(NULL, COINIT_MULTITHREADED);
+    bool co = SUCCEEDED(hr);
+    MFStartup(MF_VERSION);
+    IMFAttributes *q = NULL;
+    IMFActivate **devs = NULL;
+    UINT32 n = 0;
+    IMFMediaSource *src = NULL;
+    IMFSourceReader *rd = NULL;
+    std::wstring err;
+    MFCreateAttributes(&q, 1);
+    q->SetGUID(MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE, MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_GUID);
+    if (FAILED(MFEnumDeviceSources(q, &devs, &n)) || !n) err = L"NO SIGNAL";
+    int pick = -1;
+    for (UINT32 i = 0; i < n && pick < 0; i++) {
+        WCHAR *link = NULL, *name = NULL;
+        UINT32 len = 0;
+        devs[i]->GetAllocatedString(MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_SYMBOLIC_LINK, &link, &len);
+        devs[i]->GetAllocatedString(MF_DEVSOURCE_ATTRIBUTE_FRIENDLY_NAME, &name, &len);
+        if (link && usb_match(link, usb)) pick = (int)i;
+        if (usb.empty() && name && wcsstr(name, L"Kiyo")) pick = (int)i;
+        CoTaskMemFree(link);
+        CoTaskMemFree(name);
+    }
+    if (pick < 0 && n) pick = 0;
+    if (err.empty() && FAILED(devs[pick]->ActivateObject(IID_PPV_ARGS(&src)))) err = L"CAMERA BUSY";
+    if (err.empty()) {
+        IMFAttributes *ra = NULL;
+        MFCreateAttributes(&ra, 1);
+        ra->SetUINT32(MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, TRUE);
+        if (FAILED(MFCreateSourceReaderFromMediaSource(src, ra, &rd))) err = L"CAMERA BUSY";
+        ra->Release();
+    }
+    if (err.empty()) {
+        /* biggest picture up to 1920x1080 at 24 fps or more */
+        DWORD best = (DWORD)-1;
+        UINT64 bestpx = 0;
+        IMFMediaType *t = NULL;
+        for (DWORD i = 0; SUCCEEDED(rd->GetNativeMediaType((DWORD)MF_SOURCE_READER_FIRST_VIDEO_STREAM, i, &t)); i++) {
+            UINT32 w = 0, h = 0, num = 0, den = 1;
+            MFGetAttributeSize(t, MF_MT_FRAME_SIZE, &w, &h);
+            MFGetAttributeRatio(t, MF_MT_FRAME_RATE, &num, &den);
+            UINT64 px = (UINT64)w * h;
+            if (w <= 1920 && h <= 1080 && den && num / den >= 24 && px > bestpx) { bestpx = px; best = i; }
+            t->Release();
+        }
+        if (best != (DWORD)-1 && SUCCEEDED(rd->GetNativeMediaType((DWORD)MF_SOURCE_READER_FIRST_VIDEO_STREAM, best, &t))) {
+            rd->SetCurrentMediaType((DWORD)MF_SOURCE_READER_FIRST_VIDEO_STREAM, NULL, t);
+            t->Release();
+        }
+        IMFMediaType *out = NULL;
+        MFCreateMediaType(&out);
+        out->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video);
+        out->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_RGB32);
+        if (FAILED(rd->SetCurrentMediaType((DWORD)MF_SOURCE_READER_FIRST_VIDEO_STREAM, NULL, out))) err = L"NO RGB OUTPUT";
+        out->Release();
+    }
+    UINT32 w = 0, h = 0;
+    if (err.empty()) {
+        IMFMediaType *cur = NULL;
+        rd->GetCurrentMediaType((DWORD)MF_SOURCE_READER_FIRST_VIDEO_STREAM, &cur);
+        MFGetAttributeSize(cur, MF_MT_FRAME_SIZE, &w, &h);
+        cur->Release();
+    }
+    {
+        std::lock_guard<std::mutex> l(g_fmx);
+        g_cap_err = err;
+        if (!err.empty()) g_fw = g_fh = 0;
+    }
+    PostMessage(g_wnd, WM_APP_PREVIEW, 0, 0);
+    ULONGLONG t0 = GetTickCount64();
+    int frames = 0;
+    while (err.empty() && g_cap_run) {
+        DWORD flags = 0;
+        IMFSample *s = NULL;
+        if (FAILED(rd->ReadSample((DWORD)MF_SOURCE_READER_FIRST_VIDEO_STREAM, 0, NULL, &flags, NULL, &s))) { err = L"STREAM STOPPED"; break; }
+        if (flags & MF_SOURCE_READERF_ENDOFSTREAM) { err = L"STREAM STOPPED"; break; }
+        if (!s) continue;
+        IMFMediaBuffer *b = NULL;
+        if (SUCCEEDED(s->ConvertToContiguousBuffer(&b))) {
+            IMF2DBuffer *b2 = NULL;
+            BYTE *p = NULL;
+            LONG pitch = 0;
+            DWORD len = 0;
+            bool locked2d = SUCCEEDED(b->QueryInterface(IID_PPV_ARGS(&b2))) && SUCCEEDED(b2->Lock2D(&p, &pitch));
+            if (!locked2d && SUCCEEDED(b->Lock(&p, NULL, &len))) pitch = (LONG)w * 4;
+            if (p) {
+                std::lock_guard<std::mutex> l(g_fmx);
+                g_frame.resize((size_t)w * h * 4);
+                for (UINT32 y = 0; y < h; y++) memcpy(&g_frame[(size_t)y * w * 4], p + (LONG_PTR)y * pitch, (size_t)w * 4);
+                g_fw = (int)w;
+                g_fh = (int)h;
+            }
+            if (locked2d) b2->Unlock2D(); else if (p) b->Unlock();
+            if (b2) b2->Release();
+            b->Release();
+        }
+        s->Release();
+        frames++;
+        ULONGLONG now = GetTickCount64();
+        if (now - t0 >= 1000) {
+            std::lock_guard<std::mutex> l(g_fmx);
+            g_fps = frames * 1000.0 / (double)(now - t0);
+            frames = 0;
+            t0 = now;
+        }
+        if (!g_frame_posted.exchange(true)) PostMessage(g_wnd, WM_APP_FRAME, 0, 0);
+    }
+    if (err == L"STREAM STOPPED") {
+        std::lock_guard<std::mutex> l(g_fmx);
+        g_cap_err = err;
+        PostMessage(g_wnd, WM_APP_PREVIEW, 0, 0);
+    }
+    if (rd) rd->Release();
+    if (src) { src->Shutdown(); src->Release(); }
+    for (UINT32 i = 0; i < n; i++) devs[i]->Release();
+    CoTaskMemFree(devs);
+    if (q) q->Release();
+    MFShutdown();
+    if (co) CoUninitialize();
+}
+
+static void preview_stop() {
+    g_cap_run = false;
+    if (g_cap.joinable()) g_cap.join();
+    std::lock_guard<std::mutex> l(g_fmx);
+    g_fw = g_fh = 0;
+    g_fps = 0;
+}
+
+static void preview_start() {
+    preview_stop();
+    g_cap_run = true;
+    g_cap = std::thread(capture_loop, g_usb);
+}
+
+/* ---------- kiyoctl jobs (one at a time, in order) ---------- */
+struct Job { std::wstring args; bool exclusive; int tag; };
+enum { TAG_NONE, TAG_SHOW, TAG_LIST, TAG_REFRESH_AFTER };
+static std::mutex g_jmx;
+static std::condition_variable g_jcv;
+static std::deque<Job> g_jobs;
+static std::atomic<int> g_busy{0};
+static std::thread g_worker;
+static std::atomic<bool> g_quit{false};
+
+static void post_line(const std::string &s, bool bad) {
+    auto *w = new std::wstring(widen(s));
+    PostMessage(g_wnd, WM_APP_LINE, bad ? 1 : 0, (LPARAM)w);
+}
+
+/* Run kiyoctl with these arguments; returns exit code and the whole output. */
+static int run_kiyoctl(const std::wstring &args, std::string &out, bool stream) {
+    SECURITY_ATTRIBUTES sa = {sizeof sa, NULL, TRUE};
+    HANDLE r = NULL, w = NULL;
+    if (!CreatePipe(&r, &w, &sa, 0)) return -1;
+    SetHandleInformation(r, HANDLE_FLAG_INHERIT, 0);
+    STARTUPINFOW si = {};
+    si.cb = sizeof si;
+    si.dwFlags = STARTF_USESTDHANDLES;
+    si.hStdOutput = w;
+    si.hStdError = w;
+    si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+    PROCESS_INFORMATION pi = {};
+    std::wstring exe = g_dir + L"\\kiyoctl.exe";
+    std::wstring cl = L"\"" + exe + L"\" " + args;
+    std::vector<wchar_t> buf(cl.begin(), cl.end());
+    buf.push_back(0);
+    BOOL ok = CreateProcessW(exe.c_str(), buf.data(), NULL, NULL, TRUE, CREATE_NO_WINDOW, NULL, g_dir.c_str(), &si, &pi);
+    CloseHandle(w);
+    if (!ok) { CloseHandle(r); out = "kiyoctl.exe not found next to Kiyo Studio"; return -1; }
+    char chunk[512];
+    DWORD got = 0;
+    std::string cur;
+    while (ReadFile(r, chunk, sizeof chunk, &got, NULL) && got) {
+        out.append(chunk, got);
+        if (stream) {
+            for (DWORD i = 0; i < got; i++) {
+                if (chunk[i] == '\n') { if (!cur.empty()) post_line(cur, false); cur.clear(); }
+                else if (chunk[i] != '\r') cur += chunk[i];
+            }
+        }
+    }
+    if (stream && !cur.empty()) post_line(cur, false);
+    CloseHandle(r);
+    WaitForSingleObject(pi.hProcess, INFINITE);
+    DWORD code = 1;
+    GetExitCodeProcess(pi.hProcess, &code);
+    CloseHandle(pi.hProcess);
+    CloseHandle(pi.hThread);
+    return (int)code;
+}
+
+static void worker_loop() {
+    for (;;) {
+        Job j;
+        {
+            std::unique_lock<std::mutex> l(g_jmx);
+            g_jcv.wait(l, [] { return g_quit || !g_jobs.empty(); });
+            if (g_quit) return;
+            j = g_jobs.front();
+            g_jobs.pop_front();
+        }
+        std::wstring args = j.args;
+        int pick = g_pick;
+        if (pick >= 0 && j.tag != TAG_LIST) args = L"-d " + std::to_wstring(pick) + L" " + args;
+        std::string out;
+        int code = run_kiyoctl(args, out, j.exclusive);
+        if (j.tag == TAG_SHOW) PostMessage(g_wnd, WM_APP_SHOW, (WPARAM)code, (LPARAM)new std::string(out));
+        else if (j.tag == TAG_LIST) PostMessage(g_wnd, WM_APP_LIST, (WPARAM)code, (LPARAM)new std::string(out));
+        else {
+            if (!j.exclusive) {
+                std::string last = out;
+                while (!last.empty() && (last.back() == '\n' || last.back() == '\r')) last.pop_back();
+                size_t nl = last.rfind('\n');
+                if (nl != std::string::npos) last = last.substr(nl + 1);
+                if (!last.empty() || code) post_line(last.empty() ? "kiyoctl exit " + std::to_string(code) : last, code != 0);
+            }
+            PostMessage(g_wnd, WM_APP_JOBDONE, (WPARAM)code, (LPARAM)(j.exclusive ? 1 : 0) | (j.tag == TAG_REFRESH_AFTER ? 2 : 0));
+        }
+        g_busy--;
+    }
+}
+
+static void enqueue(const std::wstring &args, int tag = TAG_NONE, bool exclusive = false) {
+    std::lock_guard<std::mutex> l(g_jmx);
+    g_jobs.push_back({args, exclusive, tag});
+    g_busy++;
+    g_jcv.notify_one();
+}
+
+static void set_msg(const std::wstring &m, bool bad = false) { g_msg = m; g_msg_bad = bad; InvalidateRect(g_wnd, NULL, FALSE); }
+
+/* Hand the camera to kiyoctl: Windows lets only one app read the picture at a time. */
+static void exclusive_job(const std::wstring &args, const std::wstring &why) {
+    if (g_paused) { set_msg(L"Busy: " + g_pause_why, true); return; }
+    g_paused = true;
+    g_pause_why = why;
+    preview_stop();
+    set_msg(L"kiyoctl " + args + L"\x2026");
+    enqueue(args, TAG_REFRESH_AFTER, true);
+}
+
+static void refresh() { enqueue(L"list", TAG_LIST); enqueue(L"show --json", TAG_SHOW); }
+
+/* ---------- tiny JSON reader for `kiyoctl show --json` ---------- */
+static void skip_ws(const char *&p) { while (*p == ' ' || *p == '\n' || *p == '\r' || *p == '\t') p++; }
+static std::string jstr(const char *&p) {
+    std::string s;
+    if (*p != '"') return s;
+    p++;
+    while (*p && *p != '"') { if (*p == '\\' && p[1]) p++; s += *p++; }
+    if (*p == '"') p++;
+    return s;
+}
+static bool parse_show(const std::string &js, std::vector<Ctl> &list, std::string &cam, std::string &vid, std::string &pid) {
+    const char *p = js.c_str();
+    skip_ws(p);
+    if (*p != '{') return false;
+    p++;
+    while (*p) {
+        skip_ws(p);
+        if (*p == '}') return true;
+        if (*p == ',') { p++; continue; }
+        std::string k = jstr(p);
+        skip_ws(p);
+        if (*p != ':') return false;
+        p++;
+        skip_ws(p);
+        if (k == "controls" && *p == '{') {
+            p++;
+            for (;;) {
+                skip_ws(p);
+                if (*p == ',') { p++; continue; }
+                if (*p == '}') { p++; break; }
+                Ctl c;
+                c.name = jstr(p);
+                skip_ws(p);
+                if (*p != ':') return false;
+                p++;
+                skip_ws(p);
+                if (*p != '{') return false;
+                p++;
+                for (;;) {
+                    skip_ws(p);
+                    if (*p == ',') { p++; continue; }
+                    if (*p == '}') { p++; break; }
+                    std::string f = jstr(p);
+                    skip_ws(p);
+                    if (*p != ':') return false;
+                    p++;
+                    char *e;
+                    long v = strtol(p, &e, 10);
+                    if (e == p) return false;
+                    p = e;
+                    if (f == "value") c.value = v;
+                    else if (f == "min") { c.min = v; c.has_range = true; }
+                    else if (f == "max") c.max = v;
+                    else if (f == "default") { c.def = v; c.has_def = true; }
+                }
+                list.push_back(c);
+            }
+        } else if (*p == '"') {
+            std::string v = jstr(p);
+            if (k == "camera") cam = v; else if (k == "vid") vid = v; else if (k == "pid") pid = v;
+        } else {
+            while (*p && *p != ',' && *p != '}') p++;
+        }
+    }
+    return false;
+}
+
+static Ctl *ctl(const char *name) {
+    for (auto &c : g_ctl) if (c.name == name) return &c;
+    return NULL;
+}
+
+/* ---------- profiles (kiyoctl save/load files) ---------- */
+static std::wstring profile_dir() {
+    wchar_t *home = _wgetenv(L"USERPROFILE");
+    return home ? std::wstring(home) : g_dir;
+}
+static std::wstring profile_file(const std::wstring &name) {
+    if (name == L"Default") return profile_dir() + L"\\.kiyoctl";
+    return profile_dir() + L"\\.kiyoctl-" + name;
+}
+static void scan_profiles() {
+    g_profiles.assign(1, L"Default");
+    WIN32_FIND_DATAW fd;
+    HANDLE h = FindFirstFileW((profile_dir() + L"\\.kiyoctl-*").c_str(), &fd);
+    if (h == INVALID_HANDLE_VALUE) return;
+    do { if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) g_profiles.push_back(fd.cFileName + 9); } while (FindNextFileW(h, &fd));
+    FindClose(h);
+}
+static std::wstring quoted(const std::wstring &s) { return L"\"" + s + L"\""; }
+
+/* ---------- settings in %USERPROFILE%\\.kiyo-studio (a small text file; no registry keys) ---------- */
+static std::wstring settings_path() {
+    wchar_t home[MAX_PATH] = L".";
+    GetEnvironmentVariableW(L"USERPROFILE", home, MAX_PATH);
+    return std::wstring(home) + L"\\.kiyo-studio";
+}
+static DWORD reg_get(const wchar_t *name, DWORD def) {
+    wchar_t buf[32];
+    GetPrivateProfileStringW(L"studio", name, L"", buf, 32, settings_path().c_str());
+    if (!buf[0]) return def;
+    return (DWORD)wcstoul(buf, NULL, 10);
+}
+static void reg_put(const wchar_t *name, DWORD v) {
+    wchar_t buf[32];
+    swprintf(buf, 32, L"%lu", (unsigned long)v);
+    WritePrivateProfileStringW(L"studio", name, buf, settings_path().c_str());
+}
+
+/* ---------- drawing helpers ---------- */
+static int S(double v) { return (int)(v * g_scale + 0.5); }
+static HFONT mkfont(int px, int weight, const wchar_t *face) {
+    return CreateFontW(-S(px), 0, 0, 0, weight, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+                       CLEARTYPE_QUALITY, DEFAULT_PITCH, face);
+}
+static void make_fonts() {
+    HFONT all[] = {f_title, f_ui, f_uib, f_small, f_mono, f_monob, f_monos};
+    for (HFONT f : all) if (f) DeleteObject(f);
+    f_title = mkfont(15, FW_BOLD, L"Segoe UI");
+    f_ui = mkfont(12, FW_NORMAL, L"Segoe UI");
+    f_uib = mkfont(12, FW_SEMIBOLD, L"Segoe UI");
+    f_small = mkfont(10, FW_NORMAL, L"Segoe UI");
+    f_mono = mkfont(10, FW_NORMAL, L"Consolas");
+    f_monob = mkfont(10, FW_BOLD, L"Consolas");
+    f_monos = mkfont(9, FW_BOLD, L"Consolas");
+}
+static void fill(HDC d, RECT r, COLORREF c) {
+    HBRUSH b = CreateSolidBrush(c);
+    FillRect(d, &r, b);
+    DeleteObject(b);
+}
+/* The Mac's AngularShape: top-left and bottom-right corners cut. */
+static void angular(HDC d, RECT r, COLORREF bg, COLORREF line, int width = 1, int cut = 8) {
+    int c = S(cut);
+    POINT pt[6] = {{r.left + c, r.top}, {r.right - 1, r.top}, {r.right - 1, r.bottom - 1 - c},
+                   {r.right - 1 - c, r.bottom - 1}, {r.left, r.bottom - 1}, {r.left, r.top + c}};
+    HBRUSH b = bg == CLR_INVALID ? (HBRUSH)GetStockObject(NULL_BRUSH) : CreateSolidBrush(bg);
+    HPEN p = CreatePen(PS_SOLID, width, line);
+    HGDIOBJ ob = SelectObject(d, b), op = SelectObject(d, p);
+    Polygon(d, pt, 6);
+    SelectObject(d, ob);
+    SelectObject(d, op);
+    if (bg != CLR_INVALID) DeleteObject(b);
+    DeleteObject(p);
+}
+static void line(HDC d, int x1, int y1, int x2, int y2, COLORREF c, int w = 1) {
+    HPEN p = CreatePen(PS_SOLID, w, c);
+    HGDIOBJ o = SelectObject(d, p);
+    MoveToEx(d, x1, y1, NULL);
+    LineTo(d, x2, y2);
+    SelectObject(d, o);
+    DeleteObject(p);
+}
+static void text(HDC d, const std::wstring &s, RECT r, HFONT f, COLORREF c, UINT fmt = DT_LEFT | DT_VCENTER | DT_SINGLELINE) {
+    SelectObject(d, f);
+    SetTextColor(d, c);
+    SetBkMode(d, TRANSPARENT);
+    DrawTextW(d, s.c_str(), (int)s.size(), &r, fmt | DT_NOPREFIX);
+}
+static int text_w(HDC d, const std::wstring &s, HFONT f) {
+    SelectObject(d, f);
+    SIZE sz;
+    GetTextExtentPoint32W(d, s.c_str(), (int)s.size(), &sz);
+    return sz.cx;
+}
+/* Height a wrapped paragraph needs at this width. */
+static int text_h(HDC d, const std::wstring &s, int width, HFONT f) {
+    RECT r = {0, 0, width, 0};
+    SelectObject(d, f);
+    DrawTextW(d, s.c_str(), (int)s.size(), &r, DT_CALCRECT | DT_WORDBREAK | DT_NOPREFIX);
+    return r.bottom;
+}
+
+/* ---------- hit regions, rebuilt every paint ---------- */
+enum Kind { H_TAB, H_SUB, H_TOGGLE, H_SLIDER, H_BUTTON, H_CAM, H_SWITCH, H_PROFILE };
+struct Hit { RECT r; Kind kind; std::wstring id; std::string ctl; long lo, hi; RECT track; };
+static std::vector<Hit> g_hits;
+static int g_drag = -1;                 /* index in g_hits of the slider being dragged */
+static std::string g_drag_ctl;
+static POINT g_mouse = {-1, -1};
+
+static bool hover(RECT r) { return PtInRect(&r, g_mouse) != 0; }
+
+static void outline_button(HDC d, RECT r, const std::wstring &label, COLORREF c, bool enabled, const std::wstring &id) {
+    COLORREF col = enabled ? c : C_BORDER;
+    if (enabled && hover(r)) angular(d, r, hex(0x18251A), col, 1, 6);
+    else angular(d, r, CLR_INVALID, col, 1, 6);
+    text(d, label, r, f_monob, enabled ? c : C_SECOND, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    if (enabled) g_hits.push_back({r, H_BUTTON, id, "", 0, 0, {}});
+}
+static int button_w(HDC d, const std::wstring &label) { return text_w(d, label, f_monob) + S(22); }
+
+/* ---------- layout and paint ---------- */
+struct Flow { HDC d; int x, w, y, top, bottom; };
+
+static void section(Flow &f, const std::wstring &title, const std::wstring &trailing = L"") {
+    f.y += S(10);
+    RECT r = {f.x, f.y, f.x + f.w, f.y + S(18)};
+    std::wstring t = title;
+    for (auto &ch : t) ch = (wchar_t)towupper(ch);
+    text(f.d, t, r, f_monob, C_NEON);
+    if (!trailing.empty()) text(f.d, trailing, r, f_mono, C_SECOND, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+    f.y += S(24);
+}
+
+static void para(Flow &f, const std::wstring &s, COLORREF c, HFONT font, int inset = 0) {
+    int h = text_h(f.d, s, f.w - 2 * inset, font);
+    RECT r = {f.x + inset, f.y, f.x + f.w - inset, f.y + h};
+    text(f.d, s, r, font, c, DT_LEFT | DT_WORDBREAK);
+    f.y += h + S(6);
+}
+
+static void toggle(Flow &f, const wchar_t *label, const char *name, long on_value, long off_value) {
+    Ctl *c = ctl(name);
+    RECT r = {f.x, f.y, f.x + f.w, f.y + S(26)};
+    bool on = c && c->value == on_value;
+    text(f.d, label, {r.left, r.top, r.right - S(60), r.bottom}, f_ui, c ? C_TEXT : C_SECOND);
+    RECT sw = {r.right - S(40), r.top + S(5), r.right, r.top + S(21)};
+    angular(f.d, sw, on ? hex(0x1A3A14) : C_SURFACE, on ? C_NEON : C_BORDER, 1, 4);
+    int k = S(12);
+    RECT knob = on ? RECT{sw.right - k - S(3), sw.top + S(2), sw.right - S(3), sw.bottom - S(2)}
+                   : RECT{sw.left + S(3), sw.top + S(2), sw.left + S(3) + k, sw.bottom - S(2)};
+    fill(f.d, knob, on ? C_NEON : C_SECOND);
+    if (c) g_hits.push_back({r, H_TOGGLE, on ? std::to_wstring(off_value) : std::to_wstring(on_value), name, 0, 0, {}});
+    f.y += S(30);
+}
+
+static void slider(Flow &f, const wchar_t *label, const char *name, const wchar_t *unit, bool locked, const wchar_t *lock_note) {
+    Ctl *c = ctl(name);
+    RECT r = {f.x, f.y, f.x + f.w, f.y + S(16)};
+    bool live = c && c->has_range && c->max > c->min && !locked;
+    text(f.d, label, r, f_ui, live ? C_TEXT : C_SECOND);
+    std::wstring v = !c ? L"n/a" : locked ? lock_note : std::to_wstring(c->value) + unit;
+    text(f.d, v, r, f_mono, live ? C_NEON : C_SECOND, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+    f.y += S(20);
+    RECT tr = {f.x + S(6), f.y + S(5), f.x + f.w - S(6), f.y + S(9)};
+    fill(f.d, tr, C_SURFACE);
+    if (c && c->has_range && c->max > c->min) {
+        double t = (double)(c->value - c->min) / (double)(c->max - c->min);
+        if (t < 0) t = 0;
+        if (t > 1) t = 1;
+        int kx = tr.left + (int)((tr.right - tr.left) * t);
+        RECT done = {tr.left, tr.top, kx, tr.bottom};
+        fill(f.d, done, live ? C_NEON : C_BORDER);
+        if (c->has_def) {
+            double td = (double)(c->def - c->min) / (double)(c->max - c->min);
+            int dx = tr.left + (int)((tr.right - tr.left) * td);
+            line(f.d, dx, tr.top - S(3), dx, tr.bottom + S(3), C_SECOND);
+        }
+        RECT kn = {kx - S(6), tr.top - S(5), kx + S(6), tr.bottom + S(5)};
+        HBRUSH b = CreateSolidBrush(live ? (g_drag_ctl == name ? C_GLOW : C_TEXT) : C_SECOND);
+        HPEN p = CreatePen(PS_SOLID, 1, C_CANVAS);
+        HGDIOBJ ob = SelectObject(f.d, b), op = SelectObject(f.d, p);
+        Ellipse(f.d, kn.left, kn.top, kn.right, kn.bottom);
+        SelectObject(f.d, ob);
+        SelectObject(f.d, op);
+        DeleteObject(b);
+        DeleteObject(p);
+        if (live) {
+            RECT hit = {f.x, f.y - S(2), f.x + f.w, f.y + S(16)};
+            g_hits.push_back({hit, H_SLIDER, L"", name, c->min, c->max, tr});
+        }
+    }
+    f.y += S(22);
+}
+
+/* A card: draw the content once to measure, then the background, then the content again. */
+template <class F> static void card(Flow &f, F body, bool active = false) {
+    int pad = S(12);
+    Flow in = {f.d, f.x + pad, f.w - 2 * pad, f.y + pad, f.top, f.bottom};
+    int save = SaveDC(f.d);
+    HRGN none = CreateRectRgn(0, 0, 0, 0);
+    SelectClipRgn(f.d, none);
+    size_t hits = g_hits.size();
+    body(in);
+    g_hits.resize(hits);
+    RestoreDC(f.d, save);
+    DeleteObject(none);
+    int h = in.y - f.y + pad - S(6);
+    RECT r = {f.x, f.y, f.x + f.w, f.y + h};
+    angular(f.d, r, C_RAISED, active ? C_NEON : C_BORDER, active ? 2 : 1);
+    Flow again = {f.d, f.x + pad, f.w - 2 * pad, f.y + pad, f.top, f.bottom};
+    body(again);
+    f.y += h + S(10);
+}
+
+static void tab_bar(HDC d, RECT r, const std::vector<std::wstring> &tabs, const std::wstring &sel, Kind kind, HFONT font) {
+    fill(d, r, C_SURFACE);
+    line(d, r.left, r.bottom - 1, r.right, r.bottom - 1, C_BORDER);
+    int x = r.left + S(10);
+    for (auto &t : tabs) {
+        int w = text_w(d, t, font) + S(16);
+        RECT tr = {x, r.top, x + w, r.bottom};
+        bool on = t == sel;
+        text(d, t, tr, font, on ? C_NEON : hover(tr) ? C_TEXT : C_SECOND, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        if (on) fill(d, {tr.left + S(4), r.bottom - S(3), tr.right - S(4), r.bottom - 1}, C_NEON);
+        g_hits.push_back({tr, kind, t, "", 0, 0, {}});
+        x += w + S(4);
+    }
+}
+
+static bool kiyo_driven() { return g_usb == L"1532:0e03" || g_usb == L"1532:0e05"; }
+
+static void tab_razer(Flow &f) {
+    if (g_ctl.empty()) {
+        card(f, [](Flow &in) { para(in, g_show_done ? L"Plug in a Razer Kiyo to use its controls." : L"Reading the camera\x2026", C_SECOND, f_ui); });
+        return;
+    }
+    card(f, [](Flow &in) {
+        RECT r = {in.x, in.y, in.x + in.w, in.y + S(18)};
+        text(in.d, L"Ring light", r, f_uib, C_TEXT);
+        in.y += S(22);
+        para(in, L"The ring light has no USB control: turn the DIAL on the camera's ring to set it.", C_SECOND, f_small);
+    });
+    std::wstring cam = g_camname.empty() ? L"Camera" : g_camname;
+    section(f, cam, g_usb);
+    card(f, [](Flow &in) {
+        toggle(in, L"Auto focus", "auto-focus", 1, 0);
+        toggle(in, L"Auto white balance", "auto-white-balance-temp", 1, 0);
+        toggle(in, L"Auto exposure", "auto-exposure-mode", 8, 1);
+        toggle(in, L"Backlight compensation", "backlight-compensation", 1, 0);
+        int bw1 = button_w(in.d, L"LOCK EXPOSURE"), bw2 = button_w(in.d, L"LOCK WHITE BALANCE");
+        outline_button(in.d, {in.x, in.y, in.x + bw1, in.y + S(26)}, L"LOCK EXPOSURE", C_NEON, false, L"");
+        outline_button(in.d, {in.x + bw1 + S(8), in.y, in.x + bw1 + S(8) + bw2, in.y + S(26)}, L"LOCK WHITE BALANCE", C_NEON, false, L"");
+        in.y += S(32);
+        para(in, L"Locks need kiyoctl autoexpose and autowb, not in the Windows version yet.", C_SECOND, f_small);
+    });
+    card(f, [](Flow &in) {
+        Ctl *ae = ctl("auto-exposure-mode"), *awb = ctl("auto-white-balance-temp"), *af = ctl("auto-focus");
+        slider(in, L"Brightness", "brightness", L"", false, L"");
+        slider(in, L"Contrast", "contrast", L"", false, L"");
+        slider(in, L"Saturation", "saturation", L"", false, L"");
+        slider(in, L"Sharpness", "sharpness", L"", false, L"");
+        slider(in, L"Gain", "gain", L"", false, L"");
+        slider(in, L"White balance", "white-balance-temp", L" K", awb && awb->value == 1, L"AUTO");
+        slider(in, L"Exposure time", "exposure-time-abs", L"", ae && ae->value == 8, L"AUTO");
+        slider(in, L"Focus", "focus-abs", L"", af && af->value == 1, L"AUTO");
+        slider(in, L"Zoom", "zoom-abs", L"", false, L"");
+    });
+}
+
+static void tab_presets(Flow &f) {
+    if (g_ctl.empty()) {
+        card(f, [](Flow &in) { para(in, L"Plug in a Razer Kiyo to use zoom and focus presets.", C_SECOND, f_ui); });
+        return;
+    }
+    section(f, L"Zoom presets");
+    {
+        Ctl *z = ctl("zoom-abs");
+        int x = f.x;
+        const int zs[] = {100, 110, 120, 140};
+        for (int v : zs) {
+            wchar_t b[16];
+            swprintf(b, 16, L"%.1f\x00D7", v / 100.0);
+            int w = button_w(f.d, b);
+            bool on = z && z->value == v;
+            bool ok = z && v >= z->min && v <= z->max;
+            outline_button(f.d, {x, f.y, x + w, f.y + S(26)}, b, on ? C_NEON : C_SECOND, ok, L"zoom:" + std::to_wstring(v));
+            x += w + S(8);
+        }
+        f.y += S(34);
+    }
+    section(f, L"Lens");
+    {
+        int w1 = button_w(f.d, L"STRAIGHT LENS (197)"), w2 = button_w(f.d, L"AUTOFOCUS"), w3 = button_w(f.d, L"REFRESH");
+        outline_button(f.d, {f.x, f.y, f.x + w1, f.y + S(26)}, L"STRAIGHT LENS (197)", C_NEON, !g_paused, L"straight");
+        outline_button(f.d, {f.x + w1 + S(8), f.y, f.x + w1 + S(8) + w2, f.y + S(26)}, L"AUTOFOCUS", C_NEON, !g_paused, L"autofocus");
+        outline_button(f.d, {f.x + w1 + w2 + S(16), f.y, f.x + w1 + w2 + S(16) + w3, f.y + S(26)}, L"REFRESH", C_SECOND, true, L"refresh");
+        f.y += S(34);
+        para(f, L"STRAIGHT LENS runs kiyoctl straight: kick to 232, set 197, check the 3x3 sharpness grid, retry up to 6 times. "
+                L"AUTOFOCUS runs kiyoctl autofocus. Both need the picture, so the preview pauses while they run.", C_SECOND, f_small);
+    }
+    section(f, L"Picture presets");
+    {
+        int w1 = button_w(f.d, L"SCREEN"), w2 = button_w(f.d, L"CAMERA DEFAULTS");
+        outline_button(f.d, {f.x, f.y, f.x + w1, f.y + S(26)}, L"SCREEN", C_NEON, true, L"preset:screen");
+        outline_button(f.d, {f.x + w1 + S(8), f.y, f.x + w1 + S(8) + w2, f.y + S(26)}, L"CAMERA DEFAULTS", C_SECOND, true, L"preset:default");
+        f.y += S(34);
+        para(f, L"SCREEN: filming a monitor, short manual exposure, auto focus off.", C_SECOND, f_small);
+    }
+}
+
+static void tab_cameras(Flow &f) {
+    section(f, L"Cameras", std::to_wstring(g_cams.size()) + L" found");
+    if (g_cams.empty()) card(f, [](Flow &in) { para(in, L"No camera found. Plug one in.", C_SECOND, f_ui); });
+    for (auto &c : g_cams) {
+        bool drives = (g_pick < 0 && c.usb == g_usb) || g_pick == c.index;
+        int y0 = f.y;
+        card(f, [&](Flow &in) {
+            RECT r = {in.x, in.y, in.x + in.w, in.y + S(18)};
+            text(in.d, c.name, r, f_uib, C_TEXT);
+            text(in.d, drives ? L"CONTROLS: THIS ONE" : L"CONTROL THIS ONE", r, f_monos, drives ? C_NEON : C_SECOND, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+            in.y += S(20);
+            RECT r2 = {in.x, in.y, in.x + in.w, in.y + S(14)};
+            text(in.d, L"USB \x00B7 " + c.usb, r2, f_mono, C_SECOND);
+            in.y += S(18);
+            bool kiyo = c.usb.rfind(L"1532:", 0) == 0;
+            para(in, kiyo ? L"Razer Kiyo: every control below works on it." : L"Any UVC camera: kiyoctl drives the controls it has.",
+                 kiyo ? C_NEON : C_SECOND, f_small);
+        }, drives);
+        g_hits.push_back({{f.x, y0, f.x + f.w, f.y - S(10)}, H_CAM, std::to_wstring(c.index), "", 0, 0, {}});
+    }
+    card(f, [](Flow &in) {
+        para(in, L"The preview follows the camera that the controls drive. Firmware is never flashed from this app. "
+                 L"The Kiyo Studio virtual camera (effects in Zoom, Teams, OBS) is Phase 2 on Windows.", C_SECOND, f_small);
+    });
+}
+
+static void tab_capabilities(Flow &f) {
+    section(f, L"Controls", std::to_wstring(g_ctl.size()) + L" found");
+    card(f, [](Flow &in) {
+        RECT h = {in.x, in.y, in.x + in.w, in.y + S(16)};
+        int c1 = in.x + in.w * 50 / 100, c2 = in.x + in.w * 66 / 100, c3 = in.x + in.w * 83 / 100;
+        text(in.d, L"CONTROL", h, f_monos, C_SECOND);
+        text(in.d, L"VALUE", {c1, h.top, c2, h.bottom}, f_monos, C_SECOND);
+        text(in.d, L"RANGE", {c2, h.top, c3, h.bottom}, f_monos, C_SECOND);
+        text(in.d, L"DEFAULT", {c3, h.top, h.right, h.bottom}, f_monos, C_SECOND, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+        in.y += S(20);
+        for (auto &c : g_ctl) {
+            RECT r = {in.x, in.y, in.x + in.w, in.y + S(16)};
+            text(in.d, widen(c.name), {r.left, r.top, c1, r.bottom}, f_mono, C_TEXT);
+            text(in.d, std::to_wstring(c.value), {c1, r.top, c2, r.bottom}, f_mono, C_NEON);
+            text(in.d, c.has_range ? std::to_wstring(c.min) + L"\x2013" + std::to_wstring(c.max) : L"\x2014", {c2, r.top, c3, r.bottom}, f_mono, C_SECOND);
+            text(in.d, c.has_def ? std::to_wstring(c.def) : L"\x2014", {c3, r.top, r.right, r.bottom}, f_mono, C_SECOND, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+            in.y += S(18);
+        }
+        in.y += S(4);
+        para(in, L"Read live with kiyoctl show --json (DirectShow camera and picture controls).", C_SECOND, f_small);
+    });
+}
+
+static std::wstring g_kiyoctl_version;
+static void tab_app(Flow &f) {
+    section(f, L"Use in calls");
+    card(f, [](Flow &in) {
+        para(in, L"On Windows, pick the Razer Kiyo itself in Zoom, Teams or OBS: every setting made here stays in the camera. "
+                 L"The Kiyo Studio virtual camera with effects is Phase 2.", C_SECOND, f_small);
+    });
+    section(f, L"App");
+    card(f, [](Flow &in) {
+        int w1 = button_w(in.d, L"CHECK FOR UPDATES"), w2 = button_w(in.d, L"OPEN PROFILES"), w3 = button_w(in.d, L"TERMS");
+        outline_button(in.d, {in.x, in.y, in.x + w1, in.y + S(26)}, L"CHECK FOR UPDATES", C_NEON, true, L"updates");
+        outline_button(in.d, {in.x + w1 + S(8), in.y, in.x + w1 + S(8) + w2, in.y + S(26)}, L"OPEN PROFILES", C_SECOND, true, L"openprofiles");
+        outline_button(in.d, {in.x + w1 + w2 + S(16), in.y, in.x + w1 + w2 + S(16) + w3, in.y + S(26)}, L"TERMS", C_SECOND, true, L"terms");
+        in.y += S(34);
+        para(in, L"Updates open the releases page; nothing downloads by itself.", C_SECOND, f_small);
+    });
+    section(f, L"Version");
+    card(f, [](Flow &in) {
+        RECT r = {in.x, in.y, in.x + in.w, in.y + S(16)};
+        text(in.d, L"Kiyo Studio", r, f_ui, C_TEXT);
+        text(in.d, APP_VERSION, r, f_mono, C_NEON, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+        in.y += S(20);
+        r = {in.x, in.y, in.x + in.w, in.y + S(16)};
+        text(in.d, L"kiyoctl", r, f_ui, C_TEXT);
+        text(in.d, g_kiyoctl_version.empty() ? L"n/a" : g_kiyoctl_version, r, f_mono, C_NEON, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+        in.y += S(20);
+        r = {in.x, in.y, in.x + in.w, in.y + S(16)};
+        text(in.d, L"Terms", r, f_ui, C_TEXT);
+        text(in.d, L"version " + std::to_wstring(g_terms_version) + L", accepted", r, f_mono, C_SECOND, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+        in.y += S(22);
+    });
+}
+
+static void draw_logo(HDC d, int cx, int cy, int r) {
+    HPEN p = CreatePen(PS_SOLID, S(2), C_NEON);
+    HGDIOBJ op = SelectObject(d, p), ob = SelectObject(d, GetStockObject(NULL_BRUSH));
+    Ellipse(d, cx - r, cy - r, cx + r, cy + r);
+    for (int i = 0; i < 6; i++) { /* aperture blades */
+        double a = i * 3.14159265 / 3, b = a + 1.2;
+        MoveToEx(d, cx + (int)(r * cos(a)), cy + (int)(r * sin(a)), NULL);
+        LineTo(d, cx + (int)(r * 0.45 * cos(b)), cy + (int)(r * 0.45 * sin(b)));
+    }
+    SelectObject(d, op);
+    SelectObject(d, ob);
+    DeleteObject(p);
+}
+
+static void paint_preview(HDC d, RECT pr) {
+    fill(d, pr, C_CANVAS);
+    for (int x = pr.left; x < pr.right; x += S(28)) line(d, x, pr.top, x, pr.bottom, C_GRID);
+    for (int y = pr.top; y < pr.bottom; y += S(28)) line(d, pr.left, y, pr.right, y, C_GRID);
+    int pad = S(18);
+    int aw = pr.right - pr.left - 2 * pad, ah = pr.bottom - pr.top - 2 * pad - S(44);
+    int w = aw, h = aw * 9 / 16;
+    if (h > ah) { h = ah; w = ah * 16 / 9; }
+    RECT pic = {pr.left + (pr.right - pr.left - w) / 2, pr.top + pad, 0, 0};
+    pic.right = pic.left + w;
+    pic.bottom = pic.top + h;
+    fill(d, pic, hex(0x050706));
+    int fw, fh;
+    double fps;
+    std::wstring err;
+    {
+        std::lock_guard<std::mutex> l(g_fmx);
+        fw = g_fw;
+        fh = g_fh;
+        fps = g_fps;
+        err = g_cap_err;
+        if (fw && fh && !g_paused) {
+            BITMAPINFO bi = {};
+            bi.bmiHeader.biSize = sizeof bi.bmiHeader;
+            bi.bmiHeader.biWidth = fw;
+            bi.bmiHeader.biHeight = -fh;
+            bi.bmiHeader.biPlanes = 1;
+            bi.bmiHeader.biBitCount = 32;
+            bi.bmiHeader.biCompression = BI_RGB;
+            /* fit the frame inside the 16:9 box */
+            int dw = w, dh = w * fh / fw;
+            if (dh > h) { dh = h; dw = h * fw / fh; }
+            int dx = pic.left + (w - dw) / 2, dy = pic.top + (h - dh) / 2;
+            SetStretchBltMode(d, HALFTONE);
+            SetBrushOrgEx(d, 0, 0, NULL);
+            if (g_mirror) StretchDIBits(d, dx + dw - 1, dy, -dw, dh, 0, 0, fw, fh, g_frame.data(), &bi, DIB_RGB_COLORS, SRCCOPY);
+            else StretchDIBits(d, dx, dy, dw, dh, 0, 0, fw, fh, g_frame.data(), &bi, DIB_RGB_COLORS, SRCCOPY);
+        }
+    }
+    angular(d, pic, CLR_INVALID, C_BORDER);
+    bool live = fw && fh && !g_paused;
+    RECT hud = {pic.left + S(12), pic.top + S(10), pic.right - S(12), pic.top + S(28)};
+    std::wstring left = g_paused ? L"PREVIEW PAUSED" : live ? L"\x25CF LIVE" : L"\x25CB " + (err.empty() ? std::wstring(L"STARTING") : err);
+    COLORREF lc = g_paused ? C_GLOW : live ? C_NEON : C_DANGER;
+    int lw = text_w(d, left, f_monob) + S(14);
+    RECT tag = {hud.left, hud.top, hud.left + lw, hud.bottom};
+    angular(d, tag, hex(0x0B0F0C), lc, 1, 4);
+    text(d, left, tag, f_monob, lc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    std::wstring name = g_camname.empty() ? L"NO SIGNAL" : g_camname;
+    /* dark plates keep the HUD readable on a bright picture */
+    RECT nplate = {tag.right + S(6), hud.top, tag.right + S(14) + text_w(d, name, f_mono), hud.bottom};
+    fill(d, nplate, hex(0x0B0F0C));
+    text(d, name, {nplate.left + S(4), hud.top, nplate.right, hud.bottom}, f_mono, C_TEXT);
+    if (live) {
+        wchar_t b[64];
+        swprintf(b, 64, L"%d\x00D7%d \x00B7 %.0f FPS", fw, fh, fps);
+        RECT rplate = {hud.right - text_w(d, b, f_mono) - S(8), hud.top, hud.right + S(4), hud.bottom};
+        fill(d, rplate, hex(0x0B0F0C));
+        text(d, b, hud, f_mono, C_TEXT, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+    }
+    if (g_paused) {
+        RECT mid = {pic.left, pic.top + h / 2 - S(30), pic.right, pic.top + h / 2 + S(30)};
+        text(d, g_pause_why, mid, f_uib, C_GLOW, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        RECT sub = {pic.left + S(40), mid.bottom, pic.right - S(40), mid.bottom + S(40)};
+        text(d, L"Windows lets one app read the picture at a time; the preview comes back when kiyoctl is done.", sub, f_small, C_SECOND,
+             DT_CENTER | DT_WORDBREAK);
+    }
+    /* quick switches under the picture */
+    int x = pic.left, y = pic.bottom + S(12);
+    struct Q { const wchar_t *label; bool on; const wchar_t *id; } qs[] = {{L"MIRROR", g_mirror, L"mirror"}};
+    for (auto &q : qs) {
+        std::wstring s = std::wstring(q.label) + (q.on ? L"  ON" : L"  OFF");
+        int bw = text_w(d, s, f_monob) + S(22);
+        RECT r = {x, y, x + bw, y + S(28)};
+        angular(d, r, q.on ? hex(0x14240F) : C_RAISED, q.on ? C_NEON : C_BORDER, 1, 6);
+        text(d, s, r, f_monob, q.on ? C_NEON : C_SECOND, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        g_hits.push_back({r, H_SWITCH, q.id, "", 0, 0, {}});
+        x += bw + S(8);
+    }
+    text(d, L"Mirror flips this preview only, as on the Mac.", {x + S(6), y, pic.right, y + S(28)}, f_small, C_SECOND);
+}
+
+static void paint_terms(HDC d, RECT c) {
+    fill(d, c, hex(0x050605));
+    int w = S(640), h = c.bottom - c.top - S(80);
+    if (w > c.right - c.left - S(40)) w = c.right - c.left - S(40);
+    RECT box = {(c.right - w) / 2, S(40), (c.right + w) / 2, S(40) + h};
+    angular(d, box, C_SURFACE, C_NEON, 1, 12);
+    RECT t = {box.left + S(24), box.top + S(18), box.right - S(24), box.top + S(44)};
+    text(d, L"KIYO STUDIO \x00B7 TERMS", t, f_title, C_NEON);
+    RECT body = {box.left + S(24), box.top + S(54), box.right - S(24), box.bottom - S(70)};
+    int full = text_h(d, g_terms, body.right - body.left, f_ui);
+    int maxs = full - (body.bottom - body.top);
+    if (maxs < 0) maxs = 0;
+    if (g_terms_scroll > maxs) g_terms_scroll = maxs;
+    if (g_terms_scroll < 0) g_terms_scroll = 0;
+    int save = SaveDC(d);
+    IntersectClipRect(d, body.left, body.top, body.right, body.bottom);
+    RECT tr = {body.left, body.top - g_terms_scroll, body.right, body.top - g_terms_scroll + full};
+    text(d, g_terms, tr, f_ui, C_TEXT, DT_LEFT | DT_WORDBREAK);
+    RestoreDC(d, save);
+    int bw1 = button_w(d, L"OK, ACCEPT"), bw2 = button_w(d, L"QUIT");
+    int by = box.bottom - S(48);
+    outline_button(d, {box.right - S(24) - bw1, by, box.right - S(24), by + S(30)}, L"OK, ACCEPT", C_NEON, true, L"terms:ok");
+    outline_button(d, {box.right - S(32) - bw1 - bw2, by, box.right - S(32) - bw1, by + S(30)}, L"QUIT", C_DANGER, true, L"terms:quit");
+    text(d, L"Scroll to read. Unofficial. Not affiliated with or endorsed by Razer Inc.", {box.left + S(24), by, box.right - bw1 - bw2 - S(48), by + S(30)},
+         f_small, C_SECOND);
+}
+
+static void paint(HDC d, RECT c) {
+    g_hits.clear();
+    fill(d, c, C_CANVAS);
+    if (g_terms_open) { paint_terms(d, c); return; }
+    int top = S(52), foot = S(30), side = S(380);
+    /* top bar */
+    RECT tb = {0, 0, c.right, top};
+    fill(d, tb, C_SURFACE);
+    line(d, 0, top - 1, c.right, top - 1, C_BORDER);
+    draw_logo(d, S(28), top / 2, S(11));
+    text(d, L"KIYO STUDIO", {S(48), 0, S(200), top}, f_title, C_TEXT);
+    bool cam_ok = !g_ctl.empty();
+    std::wstring pill = cam_ok ? (kiyo_driven() ? L"RAZER KIYO CONNECTED" : L"CAMERA CONNECTED") : g_show_done ? L"NO KIYO FOUND" : L"LOOKING\x2026";
+    int pw = text_w(d, pill, f_monob) + S(26);
+    RECT pr = {S(170), top / 2 - S(12), S(170) + pw, top / 2 + S(12)};
+    angular(d, pr, cam_ok ? hex(0x10220C) : hex(0x2A0E11), cam_ok ? C_NEON : C_DANGER, 1, 5);
+    text(d, pill, pr, f_monob, cam_ok ? C_NEON : C_DANGER, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    text(d, L"WINDOWS \x00B7 v" APP_VERSION, {c.right - S(300), 0, c.right - S(16), top}, f_mono, C_SECOND, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+    /* preview */
+    RECT pv = {0, top, c.right - side, c.bottom - foot};
+    paint_preview(d, pv);
+    /* sidebar */
+    RECT sb = {c.right - side, top, c.right, c.bottom - foot};
+    fill(d, sb, C_SURFACE);
+    line(d, sb.left, sb.top, sb.left, sb.bottom, C_BORDER);
+    RECT tabs = {sb.left, sb.top, sb.right, sb.top + S(38)};
+    tab_bar(d, tabs, {L"CAMERA", L"EFFECTS", L"APP"}, g_tab, H_TAB, f_monob);
+    int y = tabs.bottom;
+    if (g_tab != L"APP") {
+        RECT subs = {sb.left, y, sb.right, y + S(32)};
+        if (g_tab == L"CAMERA") tab_bar(d, subs, {L"CAMERAS", L"CAPABILITIES"}, g_sub_cam, H_SUB, f_monos);
+        else tab_bar(d, subs, {L"RAZER KIYO", L"PRESETS"}, g_sub_fx, H_SUB, f_monos);
+        y = subs.bottom;
+    }
+    int prof = S(86);
+    RECT content = {sb.left + 1, y, sb.right, sb.bottom - prof};
+    int save = SaveDC(d);
+    IntersectClipRect(d, content.left, content.top, content.right, content.bottom);
+    Flow f = {d, content.left + S(14), (content.right - content.left) - S(28), content.top + S(8) - g_scroll, content.top, content.bottom};
+    size_t first = g_hits.size();
+    if (g_tab == L"CAMERA" && g_sub_cam == L"CAMERAS") tab_cameras(f);
+    else if (g_tab == L"CAMERA") tab_capabilities(f);
+    else if (g_tab == L"EFFECTS" && g_sub_fx == L"RAZER KIYO") tab_razer(f);
+    else if (g_tab == L"EFFECTS") tab_presets(f);
+    else tab_app(f);
+    RestoreDC(d, save);
+    /* drop hits scrolled out of view */
+    for (size_t i = g_hits.size(); i-- > first;) {
+        RECT in;
+        if (!IntersectRect(&in, &g_hits[i].r, &content)) g_hits.erase(g_hits.begin() + (long)i);
+    }
+    g_scroll_max = (f.y + g_scroll) - content.bottom + S(8);
+    if (g_scroll_max < 0) g_scroll_max = 0;
+    if (g_scroll_max > 0) { /* scroll bar */
+        int ch = content.bottom - content.top, total = ch + g_scroll_max;
+        int bh = ch * ch / total, by = content.top + (ch - bh) * g_scroll / g_scroll_max;
+        fill(d, {content.right - S(4), by, content.right - S(1), by + bh}, C_BORDER);
+    }
+    /* profile bar (Mac: PROFILE menu, UNSAVED, SAVE / REVERT / RESET) */
+    RECT pb = {sb.left, sb.bottom - prof, sb.right, sb.bottom};
+    fill(d, pb, C_RAISED);
+    line(d, pb.left, pb.top, pb.right, pb.top, C_BORDER);
+    RECT row1 = {pb.left + S(14), pb.top + S(10), pb.right - S(14), pb.top + S(36)};
+    text(d, L"PROFILE", row1, f_monos, C_SECOND);
+    std::wstring pn = g_profile + L"  \x25BE";
+    int pnw = text_w(d, pn, f_uib) + S(20);
+    RECT pm = {row1.left + S(62), row1.top, row1.left + S(62) + pnw, row1.bottom};
+    angular(d, pm, hover(pm) ? hex(0x18251A) : C_SURFACE, C_BORDER, 1, 5);
+    text(d, pn, pm, f_uib, C_TEXT, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    g_hits.push_back({pm, H_PROFILE, L"menu", "", 0, 0, {}});
+    if (g_unsaved) text(d, L"UNSAVED", row1, f_monob, C_DANGER, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+    int bx = pb.left + S(14), by = pb.top + S(46);
+    const wchar_t *pbtn[] = {L"SAVE", L"REVERT", L"RESET"};
+    for (auto b : pbtn) {
+        int w = button_w(d, b);
+        bool ok = cam_ok && !g_paused;
+        outline_button(d, {bx, by, bx + w, by + S(28)}, b, std::wstring(b) == L"RESET" ? C_DANGER : C_NEON, ok, std::wstring(L"profile:") + b);
+        bx += w + S(8);
+    }
+    /* footer */
+    RECT ft = {0, c.bottom - foot, c.right, c.bottom};
+    fill(d, ft, C_SURFACE);
+    line(d, 0, ft.top, c.right, ft.top, C_BORDER);
+    int disc = text_w(d, L"Unofficial. Not affiliated with or endorsed by Razer Inc.", f_small) + S(32);
+    text(d, g_msg, {S(16), ft.top, c.right - disc, ft.bottom}, f_mono, g_msg_bad ? C_DANGER : C_NEON, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+    text(d, L"Unofficial. Not affiliated with or endorsed by Razer Inc.", {c.right - disc, ft.top, c.right - S(16), ft.bottom}, f_small, C_SECOND,
+         DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+}
+
+/* ---------- actions ---------- */
+static void mark_changed() { g_unsaved = true; }
+
+static void set_control(const std::string &name, long v) {
+    Ctl *c = ctl(name.c_str());
+    if (!c || c->value == v) return;
+    c->value = v;
+    mark_changed();
+    for (auto &p : g_pending) if (p.first == name) { p.second = v; SetTimer(g_wnd, TIMER_DEBOUNCE, 120, NULL); return; }
+    g_pending.push_back({name, v});
+    SetTimer(g_wnd, TIMER_DEBOUNCE, 120, NULL);
+}
+
+static void flush_pending() {
+    for (auto &p : g_pending) enqueue(L"set " + widen(p.first) + L" " + std::to_wstring(p.second));
+    g_pending.clear();
+}
+
+static void slider_at(const Hit &h, int x) {
+    double t = (double)(x - h.track.left) / (double)(h.track.right - h.track.left);
+    if (t < 0) t = 0;
+    if (t > 1) t = 1;
+    long v = h.lo + (long)(t * (double)(h.hi - h.lo) + 0.5);
+    set_control(h.ctl, v);
+    InvalidateRect(g_wnd, NULL, FALSE);
+}
+
+static void profile_menu() {
+    scan_profiles();
+    HMENU m = CreatePopupMenu();
+    for (size_t i = 0; i < g_profiles.size(); i++)
+        AppendMenuW(m, MF_STRING | (g_profiles[i] == g_profile ? MF_CHECKED : 0), 100 + i, g_profiles[i].c_str());
+    AppendMenuW(m, MF_SEPARATOR, 0, NULL);
+    AppendMenuW(m, MF_STRING, 99, L"New profile\x2026");
+    POINT p;
+    GetCursorPos(&p);
+    int id = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON, p.x, p.y, 0, g_wnd, NULL);
+    DestroyMenu(m);
+    if (id == 99) {
+        int n = 2;
+        for (;; n++) {
+            std::wstring name = L"Profile " + std::to_wstring(n);
+            if (GetFileAttributesW(profile_file(name).c_str()) == INVALID_FILE_ATTRIBUTES) { g_profile = name; break; }
+        }
+        reg_put(L"Profile", 0);
+        enqueue(L"save " + quoted(profile_file(g_profile)));
+        g_unsaved = false;
+        set_msg(L"New profile " + g_profile + L": the current settings, saved.");
+    } else if (id >= 100) {
+        g_profile = g_profiles[(size_t)id - 100];
+        enqueue(L"load " + quoted(profile_file(g_profile)), TAG_REFRESH_AFTER);
+        g_unsaved = false;
+        set_msg(L"Loading profile " + g_profile + L"\x2026");
+    }
+    InvalidateRect(g_wnd, NULL, FALSE);
+}
+
+static void button(const std::wstring &id) {
+    if (id == L"refresh") { refresh(); set_msg(L"Reading the camera\x2026"); }
+    else if (id == L"straight") exclusive_job(L"straight", L"STRAIGHT LENS: kiyoctl is measuring the 3x3 sharpness grid");
+    else if (id == L"autofocus") exclusive_job(L"autofocus", L"AUTOFOCUS: kiyoctl is finding the sharpest focus");
+    else if (id.rfind(L"zoom:", 0) == 0) set_control("zoom-abs", _wtol(id.c_str() + 5));
+    else if (id.rfind(L"preset:", 0) == 0) { enqueue(L"preset " + id.substr(7), TAG_REFRESH_AFTER); mark_changed(); }
+    else if (id == L"profile:SAVE") {
+        enqueue(L"save " + quoted(profile_file(g_profile)));
+        g_unsaved = false;
+    } else if (id == L"profile:REVERT") {
+        enqueue(L"load " + quoted(profile_file(g_profile)), TAG_REFRESH_AFTER);
+        g_unsaved = false;
+    } else if (id == L"profile:RESET") {
+        if (MessageBoxW(g_wnd, L"Put every control back to the camera's default, then focus 197?", L"Kiyo Studio", MB_OKCANCEL | MB_ICONQUESTION) == IDOK) {
+            enqueue(L"preset default");
+            enqueue(L"focus 197", TAG_REFRESH_AFTER);
+            mark_changed();
+        }
+    } else if (id == L"updates") ShellExecuteW(g_wnd, L"open", L"https://github.com/maumoya/Kiyo-Studio-WIN/releases", NULL, NULL, SW_SHOWNORMAL);
+    else if (id == L"openprofiles") ShellExecuteW(g_wnd, L"open", profile_dir().c_str(), NULL, NULL, SW_SHOWNORMAL);
+    else if (id == L"terms") { g_terms_open = true; g_terms_scroll = 0; }
+    else if (id == L"terms:ok") {
+        reg_put(L"TermsAccepted", (DWORD)g_terms_version);
+        g_terms_open = false;
+        if (!g_cap_run) preview_start();
+    } else if (id == L"terms:quit") {
+        if (reg_get(L"TermsAccepted", 0) >= (DWORD)g_terms_version) g_terms_open = false;
+        else DestroyWindow(g_wnd);
+    }
+    InvalidateRect(g_wnd, NULL, FALSE);
+}
+
+static void click(POINT p) {
+    for (size_t i = g_hits.size(); i-- > 0;) {
+        Hit &h = g_hits[i];
+        if (!PtInRect(&h.r, p)) continue;
+        switch (h.kind) {
+        case H_TAB: g_tab = h.id; g_scroll = 0; break;
+        case H_SUB: (g_tab == L"CAMERA" ? g_sub_cam : g_sub_fx) = h.id; g_scroll = 0; break;
+        case H_TOGGLE: set_control(h.ctl, _wtol(h.id.c_str())); flush_pending(); KillTimer(g_wnd, TIMER_DEBOUNCE);
+            enqueue(L"show --json", TAG_SHOW); break;
+        case H_SLIDER: g_drag = (int)i; g_drag_ctl = h.ctl; SetCapture(g_wnd); slider_at(h, p.x); break;
+        case H_BUTTON: button(h.id); break;
+        case H_CAM: {
+            int idx = _wtoi(h.id.c_str());
+            g_pick = idx;
+            reg_put(L"Camera", (DWORD)idx);
+            enqueue(L"show --json", TAG_SHOW);
+            set_msg(L"Controls now drive camera " + h.id + L".");
+            break;
+        }
+        case H_SWITCH: if (h.id == L"mirror") { g_mirror = !g_mirror; reg_put(L"Mirror", g_mirror); } break;
+        case H_PROFILE: profile_menu(); break;
+        }
+        InvalidateRect(g_wnd, NULL, FALSE);
+        return;
+    }
+}
+
+/* ---------- window ---------- */
+static LRESULT CALLBACK wndproc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
+    switch (m) {
+    case WM_CREATE: g_wnd = w; return 0;
+    case WM_DPICHANGED: {
+        g_scale = HIWORD(wp) / 96.0;
+        make_fonts();
+        RECT *r = (RECT *)lp;
+        SetWindowPos(w, NULL, r->left, r->top, r->right - r->left, r->bottom - r->top, SWP_NOZORDER | SWP_NOACTIVATE);
+        return 0;
+    }
+    case WM_GETMINMAXINFO: {
+        MINMAXINFO *mm = (MINMAXINFO *)lp;
+        mm->ptMinTrackSize = {S(1000), S(660)};
+        return 0;
+    }
+    case WM_ERASEBKGND: return 1;
+    case WM_PAINT: {
+        PAINTSTRUCT ps;
+        HDC d = BeginPaint(w, &ps);
+        RECT c;
+        GetClientRect(w, &c);
+        HDC md = CreateCompatibleDC(d);
+        HBITMAP bm = CreateCompatibleBitmap(d, c.right, c.bottom);
+        HGDIOBJ ob = SelectObject(md, bm);
+        paint(md, c);
+        BitBlt(d, 0, 0, c.right, c.bottom, md, 0, 0, SRCCOPY);
+        SelectObject(md, ob);
+        DeleteObject(bm);
+        DeleteDC(md);
+        EndPaint(w, &ps);
+        g_frame_posted = false;
+        return 0;
+    }
+    case WM_APP_FRAME:
+    case WM_APP_PREVIEW: InvalidateRect(w, NULL, FALSE); return 0;
+    case WM_APP_LINE: {
+        std::wstring *s = (std::wstring *)lp;
+        set_msg(*s, wp != 0);
+        delete s;
+        return 0;
+    }
+    case WM_APP_LIST: {
+        std::string *s = (std::string *)lp;
+        g_cams.clear();
+        const char *p = s->c_str();
+        while (*p) {
+            int idx;
+            char usb[16], name[256] = "";
+            if (sscanf(p, " %d %15s %255[^\r\n]", &idx, usb, name) >= 2) g_cams.push_back({idx, widen(usb), widen(name)});
+            const char *nl = strchr(p, '\n');
+            if (!nl) break;
+            p = nl + 1;
+        }
+        delete s;
+        InvalidateRect(w, NULL, FALSE);
+        return 0;
+    }
+    case WM_APP_SHOW: {
+        std::string *s = (std::string *)lp;
+        std::vector<Ctl> c;
+        std::string cam, vid, pid;
+        g_show_done = true;
+        if (wp == 0 && parse_show(*s, c, cam, vid, pid)) {
+            g_ctl = c;
+            std::wstring usb = widen(vid + ":" + pid);
+            g_camname = widen(cam);
+            if (g_camname == L"USB Video Device" && vid == "1532") g_camname = L"Razer Kiyo";
+            bool moved = usb != g_usb;
+            g_usb = usb;
+            g_show_ok = true;
+            if (g_msg == L"Starting\x2026" || g_msg == L"Reading the camera\x2026") set_msg(L"Ready: " + g_camname + L" (" + g_usb + L"), " + std::to_wstring(c.size()) + L" controls.");
+            if (moved && !g_terms_open && !g_paused) preview_start();
+        } else {
+            g_ctl.clear();
+            g_camname.clear();
+            std::string e = *s;
+            while (!e.empty() && (e.back() == '\n' || e.back() == '\r')) e.pop_back();
+            set_msg(widen(e.empty() ? "kiyoctl show failed" : e), true);
+            if (!g_terms_open && !g_paused && !g_cap_run) preview_start();
+        }
+        delete s;
+        InvalidateRect(w, NULL, FALSE);
+        return 0;
+    }
+    case WM_APP_JOBDONE: {
+        int flags = (int)lp;
+        if (flags & 1) {
+            g_paused = false;
+            set_msg(wp == 0 ? L"Done: " + g_msg : g_msg, wp != 0);
+            preview_start();
+        }
+        if (flags & 2) enqueue(L"show --json", TAG_SHOW);
+        InvalidateRect(w, NULL, FALSE);
+        return 0;
+    }
+    case WM_TIMER:
+        if (wp == TIMER_DEBOUNCE) { KillTimer(w, TIMER_DEBOUNCE); flush_pending(); }
+        return 0;
+    case WM_MOUSEMOVE: {
+        POINT p = {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+        g_mouse = p;
+        if (g_drag >= 0 && (size_t)g_drag < g_hits.size()) {
+            Hit h = g_hits[(size_t)g_drag];
+            slider_at(h, p.x);
+            for (size_t i = 0; i < g_hits.size(); i++) if (g_hits[i].kind == H_SLIDER && g_hits[i].ctl == h.ctl) g_drag = (int)i;
+        }
+        TRACKMOUSEEVENT t = {sizeof t, TME_LEAVE, w, 0};
+        TrackMouseEvent(&t);
+        InvalidateRect(w, NULL, FALSE);
+        return 0;
+    }
+    case WM_MOUSELEAVE: g_mouse = {-1, -1}; InvalidateRect(w, NULL, FALSE); return 0;
+    case WM_LBUTTONDOWN: click({GET_X_LPARAM(lp), GET_Y_LPARAM(lp)}); return 0;
+    case WM_LBUTTONUP:
+        if (g_drag >= 0) { g_drag = -1; g_drag_ctl.clear(); ReleaseCapture(); InvalidateRect(w, NULL, FALSE); }
+        return 0;
+    case WM_MOUSEWHEEL: {
+        int dz = GET_WHEEL_DELTA_WPARAM(wp);
+        if (g_terms_open) g_terms_scroll -= dz * S(40) / WHEEL_DELTA;
+        else {
+            g_scroll -= dz * S(40) / WHEEL_DELTA;
+            if (g_scroll > g_scroll_max) g_scroll = g_scroll_max;
+            if (g_scroll < 0) g_scroll = 0;
+        }
+        InvalidateRect(w, NULL, FALSE);
+        return 0;
+    }
+    case WM_DESTROY:
+        g_quit = true;
+        g_jcv.notify_all();
+        preview_stop();
+        PostQuitMessage(0);
+        return 0;
+    }
+    return DefWindowProcW(w, m, wp, lp);
+}
+
+static void load_terms() {
+    HRSRC r = FindResourceW(g_inst, MAKEINTRESOURCEW(IDR_TERMS), MAKEINTRESOURCEW(10) /* RT_RCDATA */);
+    if (!r) { g_terms = L"TERMS.md is missing from this build."; return; }
+    HGLOBAL h = LoadResource(g_inst, r);
+    std::string s((const char *)LockResource(h), SizeofResource(g_inst, r));
+    /* plain text: drop markdown marks */
+    std::string o;
+    for (size_t i = 0; i < s.size(); i++) {
+        if (s[i] == '\r') continue;
+        if ((i == 0 || s[i - 1] == '\n') && s[i] == '#') { while (i < s.size() && (s[i] == '#' || s[i] == ' ')) i++; i--; continue; }
+        if (s[i] == '*' || s[i] == '`') continue;
+        o += s[i];
+    }
+    const char *v = strstr(o.c_str(), "Terms version ");
+    if (v) g_terms_version = atoi(v + 14);
+    g_terms = widen(o);
+    for (size_t i = 0; (i = g_terms.find(L'\n', i)) != std::wstring::npos; i += 2) g_terms.replace(i, 1, L"\r\n");
+}
+
+int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmd, int show) {
+    g_inst = inst;
+    wchar_t path[MAX_PATH];
+    GetModuleFileNameW(NULL, path, MAX_PATH);
+    g_dir = path;
+    g_dir = g_dir.substr(0, g_dir.find_last_of(L'\\'));
+    load_terms();
+    if (cmd && wcsstr(cmd, L"--version")) {
+        /* a windows program has no console: write the version to a file for CI and scripts */
+        FILE *f = _wfopen((g_dir + L"\\kiyo-studio.version").c_str(), L"w");
+        if (f) { fwprintf(f, L"%ls terms %d\n", APP_VERSION, g_terms_version); fclose(f); }
+        return g_terms.find(L"Terms version") != std::wstring::npos ? 0 : 1;
+    }
+    SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    g_mirror = reg_get(L"Mirror", 1) != 0;
+    DWORD cam = reg_get(L"Camera", 0xFFFFFFFF);
+    g_pick = cam == 0xFFFFFFFF ? -1 : (int)cam;
+    scan_profiles();
+
+    WNDCLASSW wc = {};
+    wc.lpfnWndProc = wndproc;
+    wc.hInstance = inst;
+    wc.hCursor = LoadCursor(NULL, IDC_ARROW);
+    wc.hIcon = LoadIcon(NULL, IDI_APPLICATION);
+    wc.lpszClassName = L"KiyoStudio";
+    RegisterClassW(&wc);
+    HDC sd = GetDC(NULL);
+    g_scale = GetDeviceCaps(sd, LOGPIXELSX) / 96.0;
+    ReleaseDC(NULL, sd);
+    make_fonts();
+    HWND w = CreateWindowExW(0, wc.lpszClassName, L"Kiyo Studio", WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT, S(1320), S(820), NULL, NULL, inst, NULL);
+    if (!w) return 1;
+    UINT dpi = GetDpiForWindow(w);
+    if (dpi && dpi / 96.0 != g_scale) {
+        g_scale = dpi / 96.0;
+        make_fonts();
+        SetWindowPos(w, NULL, 0, 0, S(1320), S(820), SWP_NOMOVE | SWP_NOZORDER);
+    }
+    BOOL dark = TRUE; /* DWMWA_USE_IMMERSIVE_DARK_MODE = 20; set through the documented attribute when dwmapi is present */
+    HMODULE dwm = LoadLibraryW(L"dwmapi.dll");
+    if (dwm) {
+        typedef HRESULT(WINAPI * SetAttr)(HWND, DWORD, LPCVOID, DWORD);
+        SetAttr set = (SetAttr)(void *)GetProcAddress(dwm, "DwmSetWindowAttribute");
+        if (set) set(w, 20, &dark, sizeof dark);
+    }
+    ShowWindow(w, show);
+    UpdateWindow(w);
+
+    g_worker = std::thread(worker_loop);
+    {
+        std::string v;
+        if (run_kiyoctl(L"--version", v, false) == 0) {
+            while (!v.empty() && (v.back() == '\n' || v.back() == '\r')) v.pop_back();
+            g_kiyoctl_version = widen(v);
+        }
+    }
+    g_terms_open = reg_get(L"TermsAccepted", 0) < (DWORD)g_terms_version;
+    refresh();
+    if (!g_terms_open) set_msg(L"Reading the camera\x2026");
+    else set_msg(L"Read and accept the terms to start.");
+
+    MSG msg;
+    while (GetMessageW(&msg, NULL, 0, 0)) {
+        TranslateMessage(&msg);
+        DispatchMessageW(&msg);
+    }
+    g_quit = true;
+    g_jcv.notify_all();
+    if (g_worker.joinable()) g_worker.detach(); /* a running kiyoctl straight may take a minute; it ends on its own */
+    if (dwm) FreeLibrary(dwm);
+    return 0;
+}
