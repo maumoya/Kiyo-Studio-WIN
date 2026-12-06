@@ -1,4 +1,4 @@
-# Release: on a version tag (v*), build kiyoctl.exe and kiyo-sharp.exe on Windows, publish them as a zip
+# Release: on a version tag (v*), build kiyoctl.exe, kiyo-sharp.exe and kiyo-studio.exe on Windows, publish them as a zip
 # and a signed SLSA build provenance file (*.intoto.jsonl, a Sigstore bundle) next to it, so anyone can
 # check the zip was built here, from that tag: gh attestation verify <zip> -R maumoya/Kiyo-Studio-WIN
 name: Release
@@ -31,7 +31,7 @@ jobs:
         shell: pwsh
         env:
           TAG: ${{ github.ref_name }}
-        run: Compress-Archive -Path kiyoctl.exe, kiyo-sharp.exe, README.md, LICENSE, SECURITY.md -DestinationPath "kiyoctl-$env:TAG-windows.zip"
+        run: Compress-Archive -Path kiyoctl.exe, kiyo-sharp.exe, kiyo-studio.exe, README.md, LICENSE, SECURITY.md -DestinationPath "kiyoctl-$env:TAG-windows.zip"
 
       - name: Signed SLSA provenance
         id: attest

@@ -15,6 +15,25 @@ Every feature ships on both. This table says where each `kiyoctl` command stands
 | autoexpose, autowb, guard, privacy, allow, verify | yes | not yet | |
 | virtual camera for calls | yes | Phase 2 | Media Foundation virtual camera |
 
+## Kiyo Studio window
+
+The Mac app's Studio window, screen by screen, on Windows (`kiyo-studio.exe`, Studio 0.1.0). Tested live on the
+MSI with a Razer Kiyo, 2026-12-05.
+
+| Screen | Mac | Windows | Notes |
+|---|---|---|---|
+| Main layout: top bar, preview with HUD, MIRROR, 380 px sidebar, status line | yes | yes | same colours, cut corners and grid |
+| Terms screen (OK, ACCEPT / QUIT) | yes | yes | TERMS.md built into the exe |
+| EFFECTS > RAZER KIYO: ring light card, auto switches, sliders | yes | yes | LOCK EXPOSURE and LOCK WHITE BALANCE shown off: need autoexpose and autowb |
+| EFFECTS > PRESETS: zoom 1.0-1.4x, STRAIGHT LENS, AUTOFOCUS, SCREEN, CAMERA DEFAULTS | yes | yes | preview pauses while straight or autofocus runs |
+| CAMERA > CAMERAS: pick the camera to control | yes | yes | |
+| CAMERA > CAPABILITIES | yes | yes | from `kiyoctl show --json` |
+| Profile bar: PROFILE menu, UNSAVED, SAVE, REVERT, RESET | yes | yes | profiles are `%USERPROFILE%\.kiyoctl-<name>` |
+| APP: use in calls, updates, profiles folder, terms, versions | yes | yes | CHECK FOR UPDATES only opens the releases page |
+| Video effects and the virtual camera | yes | Phase 2 | |
+
+8 of 9 Studio screens match on Windows; the 9th (effects and virtual camera) is Phase 2.
+
 ## How the controls map
 
 UVC keeps auto switches as separate controls; DirectShow keeps them as a flag on the value. kiyoctl shows them

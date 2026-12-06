@@ -44,8 +44,7 @@ Not affiliated with or endorsed by Razer Inc. It never touches the camera's firm
 
 Real output, not a mockup: `kiyoctl.exe` on a Razer Kiyo on Windows 11 (the MSI test PC), 2026-12-05. The pictures are
 drawn from the saved text by `assets/make-term.py`; the text is as kiyoctl printed it (the help notes at the end
-of the `show` lines are left out to fit). The Windows version has no app window yet: the Kiyo Studio app and the
-virtual camera are Phase 2.
+of the `show` lines are left out to fit). The Kiyo Studio window app is shown in the next section; the virtual camera is Phase 2.
 
 | `kiyoctl list`: the Kiyo and a second webcam | `kiyoctl straight --check`: lens sits crooked |
 |---|---|
@@ -56,10 +55,30 @@ virtual camera are Phase 2.
   <br><sub>Real output: <code>kiyoctl show</code>, every control the Kiyo has on Windows, with its range and default.</sub>
 </p>
 
+## Kiyo Studio: the window app
+
+`kiyo-studio.exe` is the same Studio window as the Mac app, built on Windows' own APIs (Win32, GDI, Media Foundation)
+with no extra libraries: a live preview, the RAZER KIYO controls, PRESETS (zoom, STRAIGHT LENS, AUTOFOCUS, SCREEN,
+CAMERA DEFAULTS), CAMERAS, CAPABILITIES, profiles (SAVE, REVERT, RESET) and the APP tab. Every change runs `kiyoctl.exe`
+from the same folder, so the window and the command line always agree. Real screenshots from the MSI test PC with
+a Razer Kiyo, 2026-12-05 (the camera picture is blurred for privacy):
+
+| EFFECTS > RAZER KIYO, live 1920x1080 at 30 fps | PRESETS after a real STRAIGHT LENS run |
+|---|---|
+| <img src="assets/studio-win.png" alt="Kiyo Studio on Windows: live preview of the Razer Kiyo, RAZER KIYO tab with auto switches and sliders, profile bar with SAVE, REVERT, RESET" width="100%"> | <img src="assets/studio-win-straight.png" alt="Kiyo Studio on Windows: PRESETS tab with zoom presets, STRAIGHT LENS, AUTOFOCUS, SCREEN and CAMERA DEFAULTS; status line shows kiyoctl's straight result" width="100%"> |
+
+Tested live on the MSI: moving the Brightness slider set the camera from 128 to 60 (read back with
+`kiyoctl show --json`), REVERT put it back to 128, and STRAIGHT LENS paused the preview, ran `kiyoctl straight`
+(6 tries; the lens landed crooked on a plain wall, which the status line says) and brought the preview back.
+Windows lets one app read the picture at a time, so the preview pauses while `straight` and `autofocus` run.
+Not on Windows yet: LOCK EXPOSURE and LOCK WHITE BALANCE (they need `kiyoctl autoexpose` and `autowb`) and the
+virtual camera with effects.
+
 ## What is new in Kiyo Studio
 
 | Version | What you get |
 |---|---|
+| Studio 0.1.0 | **Kiyo Studio window** (`kiyo-studio.exe`): the Mac Studio window on Windows, with live preview, controls, presets, straight, autofocus, profiles and the terms screen. Terms version 2 covers it |
 | 0.4.1 | **Glare-aware autofocus**: `kiyo-sharp` leaves out blown-out spots (lamps, windows, a ring light's reflection) and the 2 pixels around them, so autofocus and `straight` lock on your subject, not the glare. On a drawn scene with glare, the old score peaked on the glare; the new one peaks on the subject, 55x above the glare stop (`test_sharp.exe`, in CI). Live on the MSI with the ring light on: 2 of 3 landings, the same as before (no regression) |
 | 0.4.0 | First Windows version: `list`, `show`, `get`, `set`, `focus`, `straight`, `autofocus`, `preset`, `save`, `load`, `watch`; signed release zip with SLSA provenance; parsers fuzzed |
 
@@ -104,11 +123,12 @@ You need the Visual Studio C++ build tools (the free Build Tools for Visual Stud
 ```bat
 git clone https://github.com/maumoya/Kiyo-Studio-WIN
 cd Kiyo-Studio-WIN
-build.cmd          :: makes kiyoctl.exe and kiyo-sharp.exe (warnings are errors)
+build.cmd          :: makes kiyoctl.exe, kiyo-sharp.exe and kiyo-studio.exe (warnings are errors)
 ```
 
 `build.cmd` finds the build tools itself (vswhere), so a normal Command Prompt works. Put the folder on your
-`PATH`, or run `.\kiyoctl.exe` from it. No installer and no admin rights.
+`PATH`, or run `.\kiyoctl.exe` from it. Double-click `kiyo-studio.exe` for the window app; it shows the terms
+first. No installer and no admin rights.
 
 Release zips (`kiyoctl-vX.Y.Z-windows.zip`) are built in CI from a version tag and come with a signed SLSA
 provenance file (`.intoto.jsonl`); check a zip before you use it with
@@ -116,11 +136,12 @@ provenance file (`.intoto.jsonl`); check a zip before you use it with
 
 ### Uninstall everything
 
-- Delete the folder with `kiyoctl.exe` and `kiyo-sharp.exe` (and take it off your `PATH` if you added it).
+- Delete the folder with `kiyoctl.exe`, `kiyo-sharp.exe` and `kiyo-studio.exe` (and take it off your `PATH` if you added it).
 - Delete `%USERPROFILE%\.kiyoctl` (your saved settings). That is the only file kiyoctl writes.
+- Delete any `%USERPROFILE%\.kiyoctl-<name>` profiles made in Kiyo Studio and `%USERPROFILE%\.kiyo-studio` (its window settings: terms accepted, mirror, camera, profile).
 - Stop a running `kiyoctl watch` with Ctrl-C first.
 
-kiyoctl writes no registry keys, no services and no scheduled tasks.
+kiyoctl and Kiyo Studio write no registry keys, no services and no scheduled tasks.
 
 ## Use
 
@@ -224,7 +245,7 @@ software cannot switch it): with its glare, autofocus passed 1 of 2; after `pres
 
 ## What it cannot do
 
-- **Effects and a virtual camera:** not yet on Windows (Phase 2).
+- **Effects and a virtual camera:** not yet on Windows (Phase 2). The Kiyo Studio window is here; in calls, pick the Kiyo itself.
 - **Guard, kill switch, allow-list, Razer extension-unit settings, pan/tilt:** Mac only for now ([parity](docs/PARITY.md)).
 - **The ring light:** brightness is the physical dial on the camera; there is no USB control for it.
 - **Firmware:** kiyoctl never reads or writes firmware.

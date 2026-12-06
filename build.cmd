@@ -1,5 +1,5 @@
 @echo off
-rem Build kiyoctl.exe and kiyo-sharp.exe with the Visual Studio C++ build tools (cl).
+rem Build kiyoctl.exe, kiyo-sharp.exe and the Kiyo Studio window (kiyo-studio.exe) with the Visual Studio C++ build tools (cl).
 rem Run from a Developer Command Prompt, or this finds vcvars64.bat itself.
 setlocal
 where cl >nul 2>nul && goto build
@@ -13,8 +13,10 @@ set FLAGS=/nologo /W4 /WX /O2 /EHsc /MT
 cl %FLAGS% kiyoctl.cpp /Fe:kiyoctl.exe || exit /b 1
 cl %FLAGS% kiyo-sharp.cpp /Fe:kiyo-sharp.exe || exit /b 1
 cl %FLAGS% test_sharp.cpp /Fe:test_sharp.exe || exit /b 1
-del /q *.obj 2>nul
-echo built kiyoctl.exe, kiyo-sharp.exe and test_sharp.exe
+rc /nologo /fo kiyo-studio.res kiyo-studio.rc || exit /b 1
+cl %FLAGS% /DUNICODE /D_UNICODE kiyo-studio.cpp kiyo-studio.res /Fe:kiyo-studio.exe /link /SUBSYSTEM:WINDOWS || exit /b 1
+del /q *.obj *.res 2>nul
+echo built kiyoctl.exe, kiyo-sharp.exe, test_sharp.exe and kiyo-studio.exe
 exit /b 0
 :novs
 echo build: no Visual Studio C++ build tools found
