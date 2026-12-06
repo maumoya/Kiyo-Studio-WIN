@@ -16,13 +16,15 @@ rc /nologo /fo kiyo-sharp.res kiyo-sharp.rc || exit /b 1
 cl %FLAGS% kiyo-sharp.cpp kiyo-sharp.res /Fe:kiyo-sharp.exe || exit /b 1
 cl %FLAGS% test_sharp.cpp /Fe:test_sharp.exe || exit /b 1
 rc /nologo /fo kiyo-studio.res kiyo-studio.rc || exit /b 1
-cl %FLAGS% /std:c++20 /permissive- /DUNICODE /D_UNICODE /c kiyo-ml.cpp kiyo-dev.cpp || exit /b 1
-cl %FLAGS% /DUNICODE /D_UNICODE kiyo-studio.cpp kiyo-ml.obj kiyo-dev.obj kiyo-studio.res /Fe:kiyo-studio.exe /link /SUBSYSTEM:WINDOWS windowsapp.lib setupapi.lib cfgmgr32.lib comdlg32.lib sapi.lib ole32.lib || exit /b 1
+cl %FLAGS% /std:c++20 /permissive- /DUNICODE /D_UNICODE /c kiyo-ml.cpp kiyo-dev.cpp kiyo-mp.cpp || exit /b 1
+cl %FLAGS% /DUNICODE /D_UNICODE kiyo-studio.cpp kiyo-ml.obj kiyo-dev.obj kiyo-mp.obj kiyo-studio.res /Fe:kiyo-studio.exe /link /SUBSYSTEM:WINDOWS windowsapp.lib setupapi.lib cfgmgr32.lib comdlg32.lib sapi.lib ole32.lib bcrypt.lib gdiplus.lib || exit /b 1
+cl %FLAGS% /DUNICODE /D_UNICODE test_mp.cpp kiyo-mp.obj kiyo-ml.obj /Fe:test_mp.exe || exit /b 1
+cl %FLAGS% /std:c++17 tools\onnxfix.cpp /Fe:tools\onnxfix.exe || exit /b 1
 rc /nologo /fo kiyo-vcam.res kiyo-vcam.rc || exit /b 1
 cl %FLAGS% /DUNICODE /D_UNICODE /LD kiyo-vcam.cpp kiyo-vcam.res /Fe:kiyo-vcam.dll /link /DEF:kiyo-vcam.def || exit /b 1
 cl %FLAGS% test_vcam.cpp /Fe:test_vcam.exe || exit /b 1
 del /q *.obj *.res *.exp *.lib 2>nul
-echo built kiyoctl.exe, kiyo-sharp.exe, test_sharp.exe, kiyo-studio.exe, kiyo-vcam.dll and test_vcam.exe
+echo built kiyoctl.exe, kiyo-sharp.exe, test_sharp.exe, kiyo-studio.exe, test_mp.exe, tools\onnxfix.exe, kiyo-vcam.dll and test_vcam.exe
 exit /b 0
 :novs
 echo build: no Visual Studio C++ build tools found
