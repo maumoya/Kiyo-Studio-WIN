@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Docs: README now matches the Mac look, with 6 real-output pictures (was 3) rendered from captured `kiyoctl` output (`assets/make-term.py`), and a new TERMS.md.
+- Website: new Windows page (`docs/index.html`) in the Mac look, with real-output pictures, linked from the README.
 
 ## 0.4.1 - 2026-12-05
 
