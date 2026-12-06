@@ -67,6 +67,11 @@ a Razer Kiyo, 2026-12-05 (the camera picture is blurred for privacy):
 |---|---|
 | <img src="assets/studio-win.png" alt="Kiyo Studio on Windows: live preview of the Razer Kiyo, RAZER KIYO tab with auto switches and sliders, profile bar with SAVE, REVERT, RESET" width="100%"> | <img src="assets/studio-win-straight.png" alt="Kiyo Studio on Windows: PRESETS tab with zoom presets, STRAIGHT LENS, AUTOFOCUS, SCREEN and CAMERA DEFAULTS; status line shows kiyoctl's straight result" width="100%"> |
 
+In real life: the author live in Kiyo Studio on the MSI, Razer Kiyo at 1920x1080 and 30 fps,
+2026-12-05 (a real, unedited screenshot; only the Windows taskbar is cropped off):
+
+<img src="assets/studio-win-live.jpg" alt="Real screenshot: Mauricio Alonso Moya Tapia smiling with a peace sign at the Razer Kiyo, live in Kiyo Studio on Windows 11 at 1920x1080 and 30 fps, RAZER KIYO tab with auto switches and sliders" width="100%">
+
 Tested live on the MSI: moving the Brightness slider set the camera from 128 to 60 (read back with
 `kiyoctl show --json`), REVERT put it back to 128, and STRAIGHT LENS paused the preview, ran `kiyoctl straight`
 (6 tries; the lens landed crooked on a plain wall, which the status line says) and brought the preview back.
