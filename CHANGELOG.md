@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Docs: README now matches the Mac look, with 6 real-output pictures (was 3) rendered from captured `kiyoctl` output (`assets/make-term.py`), and a new TERMS.md.
+
 ## 0.4.1 - 2026-12-05
 
 - Glare-aware sharpness: `kiyo-sharp` (and so `kiyoctl autofocus` and `straight`) leaves out blown-out pixels
