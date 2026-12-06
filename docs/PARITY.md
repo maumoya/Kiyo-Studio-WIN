@@ -2,7 +2,7 @@
 
 Every feature ships on both. This page says where each feature stands on Windows.
 
-**Score: 48 of 48 portable features (was 33), 5 of 5 virtual camera features, 1 of 9 ML features.** Tested live on
+**Score: 48 of 48 portable features, 5 of 5 virtual camera features, 10 of 11 video effects (was 1 of 9 ML features; LOOK AGE is the one left).** Tested live on
 the MSI with a Razer Kiyo, 2026-12-06. Two rows are built but could not be fully tested live (marked below).
 
 ## kiyoctl commands
@@ -57,29 +57,32 @@ The Mac app's Studio window, screen by screen, on Windows (`kiyo-studio.exe`, St
 | Video effects and the virtual camera | yes | yes, opt-in | install-vcam.ps1 / uninstall-vcam.ps1; shows Studio's last good frame, then a card, when Studio stops |
 | Follow me | yes | yes (Studio 0.4.0) | Windows FaceDetector; crops and pans to the face |
 
-## ML effects that are not on Windows, and why
+## Video effects
 
-The Mac app gets these from Apple's Vision framework (person segmentation, face landmarks, hand pose, body pose).
-Windows has no matching built-in API. Windows has `FaceDetector`, which finds face boxes only, and Studio uses it
-for follow me and the studio light. Windows Studio Effects does blur and eye contact on some Copilot+ PCs, but only
-inside the camera driver: an app cannot call it. So each of these needs a model file (for example a segmentation
-or face-mesh ONNX run through DirectML), and a new model goes through VISION's admission review first. None has
-been admitted, so none is shipped. Nothing here is skipped silently.
+The Mac app gets these from Apple's Vision framework. Windows has no matching built-in API, so Kiyo Studio 0.5.0
+runs five MediaPipe models (face detector, face mesh, hand detector, hand landmarks, selfie segmentation; Apache-2.0,
+see [NOTICE](../NOTICE)) on the in-box Windows ML runtime. They passed VISION's admission review, are not in the repo
+and are fetched and hash-checked by `tools\fetch-models.ps1`; Studio loads a model only when its hash matches. The
+effects engine is ported from the Mac's Effects.swift and Looks.swift and draws into the frame, so the preview and
+the virtual camera both get it. Tested live on the MSI with the Kiyo, 2026-12-06.
 
-| Feature | What it needs on Windows | Status |
-|---|---|---|
-| Background blur / replace | person segmentation model | not built: needs an admitted model |
-| Scenes | person segmentation model | not built: needs an admitted model |
-| Eye contact | face landmark model plus an eye warp | not built: needs an admitted model |
-| Masks | face landmark model | not built: needs an admitted model |
-| Gestures | hand pose model | not built: needs an admitted model |
-| Try-on | face landmark model | not built: needs an admitted model |
-| Analysis | face landmark and expression models | not built: needs an admitted model |
-| CHECK tab | face landmark and pose models | not built: needs an admitted model |
+| Feature | Mac | Windows | Notes |
+|---|---|---|---|
+| Background blur, replace with a picture | yes | yes (Studio 0.5.0) | selfie segmentation; blur strength 4-40 |
+| Scenes, fixed: studio, grid, sunset, office | yes | yes (Studio 0.5.0) | |
+| Scenes, dynamic: aurora, flow, bokeh, pulse | yes | yes (Studio 0.5.0) | animated |
+| Eye contact (beta) | yes | yes (Studio 0.5.0) | face mesh plus an eye warp, strength 0-1 |
+| Skins: dog, cat, bunny, shades, crown; ears, cute eyes | yes | yes (Studio 0.5.0) | face mesh |
+| Tears on a pout | yes | yes (Studio 0.5.0) | face mesh |
+| Gestures: hearts, thumbs, peace, rock; motions wave, clap, confetti; particles and shake | yes | yes (Studio 0.5.0) | hand landmarks |
+| Try-on looks: characters, tones, hair and colour, outfits, skin views | yes | yes (Studio 0.5.0) | face mesh and person mask |
+| Skin metrics (texture, lines, redness; cosmetic, never a diagnosis) | yes | yes (Studio 0.5.0) | |
+| CHECK tab | yes | yes (Studio 0.5.0) | self-test: pulse and texture math pass; window grab 13.7 ms a frame |
+| LOOK AGE | yes | no | follow-up: needs an age model, which has not been admitted |
 
 ## Speed with effects on
 
-1080p, live on the MSI with the Kiyo. Rows of the picture now run in bands on up to 8 cores, and the LUT uses
+1080p, live on the MSI with the Kiyo. Rows of the picture run in bands on up to 8 cores, and the LUT uses
 tetrahedral interpolation (4 lookups instead of 8, in float).
 
 | Setting | Before | After |
@@ -87,6 +90,21 @@ tetrahedral interpolation (4 lookups instead of 8, in float).
 | No effects | 31 fps | 31 fps |
 | LUT only | 24 fps | 31 fps |
 | All on: follow me, LUT, studio light | 8-9 fps | 29 fps |
+
+The video effects run the models on their own thread, so a slow model pass never holds a frame back; the engine's
+drawing runs on a pool of worker threads that start once (Studio 0.5.0; it was 9 thread starts a frame). Engine time
+a frame at 1080p, from Studio's opt-in perf log (`KIYO_PERF=1`), 2026-12-06:
+
+| Setting | Engine ms a frame, before the pool | After | Camera fps, effects off and on |
+|---|---|---|---|
+| Background blur | 12 | 7-8 | 15 and 15 (dark room: the camera's own limit) |
+| All on: aurora, eye contact, crown, every gesture, skin metrics | 4-20 | 6 | 15 and 15 |
+
+Before the pool, in daylight, the camera gave 30 fps with effects off, about 22 with blur and about 18 with all on.
+The after run was at dawn in a dark room, where the camera itself sends 15 fps, so the after fps still needs a
+daylight run.
+
+Model pass: 12 ms for the mask alone, 40-47 ms for face, hands and mask together (about 20 updates a second).
 
 ## How the controls map
 

@@ -1,8 +1,8 @@
 /* Kiyo Studio for Windows: face mesh, hand joints and a person mask from the MediaPipe models (Apache-2.0),
  * run by the in-box Windows ML. The models are not shipped: tools\fetch-models.ps1 puts them in models\ beside
  * the exe, and mp_init loads each one only when its SHA-256 matches the admitted hash. Plain C++ API so the
- * C++14 app can include it; the WinRT code lives in kiyo-mp.cpp. Call everything from one thread (the ML thread)
- * after ml_thread_init. Points are in the full frame, normalized: x 0..1 left to right, y 0..1 top to bottom. */
+ * C++14 app can include it; the WinRT code lives in kiyo-mp.cpp. Any thread may call (after ml_thread_init on
+ * it); one model runs at a time. Points are in the full frame, normalized: x 0..1 left to right, y 0..1 top to bottom. */
 #pragma once
 
 struct MpPt { float x, y, z; };

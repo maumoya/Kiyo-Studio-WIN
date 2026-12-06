@@ -21,6 +21,9 @@ jobs:
       - name: glare test (sharpness scores on a drawn scene)
         shell: pwsh
         run: ./test_sharp.exe; if ($LASTEXITCODE -ne 0) { throw "test_sharp failed" }
+      - name: effects and CHECK math (pulse, texture; no camera or model needed)
+        shell: pwsh
+        run: ./test_check.exe --math; if ($LASTEXITCODE -ne 0) { throw "test_check --math failed" }
       - name: virtual camera (loads kiyo-vcam.dll in-process; no install, no registry)
         shell: pwsh
         run: |
@@ -44,5 +47,5 @@ jobs:
           $p = Start-Process ./kiyo-studio.exe -ArgumentList '--version' -PassThru -Wait
           if ($p.ExitCode -ne 0) { throw "kiyo-studio --version exit $($p.ExitCode)" }
           $v = Get-Content kiyo-studio.version -Raw
-          if ($v -notmatch '^0\.4\.0 terms 2') { throw "unexpected version line: $v" }
+          if ($v -notmatch '^0\.5\.0 terms 2') { throw "unexpected version line: $v" }
           Write-Output $v

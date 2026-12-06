@@ -1,0 +1,12 @@
+Kiyo Studio for Windows
+Copyright (c) 2026 Mauricio Moya. Licensed under the MIT License (see LICENSE).
+
+Third-party models (not in this repository or the release zip)
+
+tools/fetch-models.ps1 downloads these on your PC, checks each file against a fixed SHA-256 and converts it with
+tools/onnxfix.exe. Kiyo Studio loads a model only when its hash matches.
+
+- MediaPipe Face Detector, Face Landmarker (face mesh), Hand Detector, Hand Landmarker and Selfie Segmentation
+  models, by Google, as published by Qualcomm AI Hub (release v0.68.0).
+  Licensed under the Apache License, Version 2.0: https://www.apache.org/licenses/LICENSE-2.0
+  The models are used as published; onnxfix only rewrites the ONNX file so the in-box Windows ML runtime can load it.

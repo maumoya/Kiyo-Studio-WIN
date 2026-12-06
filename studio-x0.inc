@@ -1,6 +1,7 @@
 /* Kiyo Studio 0.4.0, part 1 (included in kiyo-studio.cpp before fx_active): the camera-off switch, follow me,
    the face-aimed studio light, .cube LUTs and the TEST frame clock. In-box Windows only: no models, no packages. */
 static std::atomic<bool> g_privacy{false}, g_follow{false}, g_coach_on{false};
+static std::atomic<bool> g_fx_on{false}, g_fx_ml{false}; /* the effects engine has work / needs the ML copy (studio-fx.inc) */
 static std::mutex g_mlmx;            /* lock order: g_fmx first, then g_mlmx */
 static double g_face_n[4];           /* the biggest face, 0..1 of the full camera frame (before follow's crop) */
 static ULONGLONG g_face_at;          /* when it was seen; older than 1 s = no face */
@@ -143,10 +144,10 @@ static void cap_post_copy() {
     int w = g_fw, h = g_fh;
     if (w <= 0 || h <= 0) return;
     bool fol = g_follow;
-    bool need_ml = fol || g_light == 6 || g_coach_on;
+    bool fxml = g_fx_ml, need_ml = fol || g_light == 6 || g_coach_on || fxml;
     std::lock_guard<std::mutex> l(g_mlmx);
     if (g_ticking) g_ticks.push_back(now);
-    if (need_ml && now - g_ml_at >= 200) {
+    if (need_ml && now - g_ml_at >= (fxml ? 66u : 200u)) { /* gestures need about 15 looks a second */
         int s = (w + 1279) / 1280, mw = w / s, mh = h / s;
         g_mlbuf.resize((size_t)mw * mh * 4);
         for (int y = 0; y < mh; y++) {

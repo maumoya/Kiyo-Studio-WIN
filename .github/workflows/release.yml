@@ -31,14 +31,14 @@ jobs:
         shell: pwsh
         env:
           TAG: ${{ github.ref_name }}
-        run: Compress-Archive -Path kiyoctl.exe, kiyo-sharp.exe, kiyo-studio.exe, kiyo-vcam.dll, install-vcam.ps1, uninstall-vcam.ps1, README.md, LICENSE, SECURITY.md -DestinationPath "kiyoctl-$env:TAG-windows.zip"
+        run: Compress-Archive -Path kiyoctl.exe, kiyo-sharp.exe, kiyo-studio.exe, kiyo-vcam.dll, install-vcam.ps1, uninstall-vcam.ps1, tools\fetch-models.ps1, tools\onnxfix.exe, README.md, LICENSE, NOTICE, SECURITY.md -DestinationPath "kiyoctl-$env:TAG-windows.zip"
 
       - name: SHA256SUMS (for kiyoctl verify)
         shell: pwsh
         env:
           TAG: ${{ github.ref_name }}
         run: |
-          $files = 'kiyoctl.exe', 'kiyo-sharp.exe', 'kiyo-studio.exe', 'kiyo-vcam.dll', 'install-vcam.ps1', 'uninstall-vcam.ps1', 'README.md', 'LICENSE', 'SECURITY.md', "kiyoctl-$env:TAG-windows.zip"
+          $files = 'kiyoctl.exe', 'kiyo-sharp.exe', 'kiyo-studio.exe', 'kiyo-vcam.dll', 'install-vcam.ps1', 'uninstall-vcam.ps1', 'README.md', 'LICENSE', 'NOTICE', 'SECURITY.md', "kiyoctl-$env:TAG-windows.zip"
           $files | ForEach-Object { "$((Get-FileHash -Algorithm SHA256 $_).Hash.ToLower())  $_" } | Set-Content -Encoding ascii SHA256SUMS
           Get-Content SHA256SUMS
 

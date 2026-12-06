@@ -53,7 +53,7 @@
 #pragma comment(lib, "winmm.lib")
 #pragma comment(lib, "winhttp.lib")
 
-#define APP_VERSION L"0.4.0"
+#define APP_VERSION L"0.5.0"
 #define IDR_TERMS 101
 #define WM_APP_FRAME (WM_APP + 1)
 #define WM_APP_LINE (WM_APP + 2)
@@ -143,6 +143,7 @@ static bool usb_match(const wchar_t *link, const std::wstring &usb) {
 }
 
 static void cap_post_copy();
+static void fx_post();
 static void vcam_feed();
 static bool g_yuy2 = false; /* true once capture fell back from MJPEG to YUY2 */
 /* Picks the biggest YUY2 native type (up to 1080p, or 720p in Fast mode). */
@@ -288,6 +289,7 @@ static void capture_loop(std::wstring usb) {
                 g_fw = (int)w;
                 g_fh = (int)h;
                 cap_post_copy();
+                fx_post();
             }
             if (locked2d) b2->Unlock2D(); else if (p) b->Unlock();
             if (b2) b2->Release();
@@ -347,6 +349,7 @@ static bool fx_changed() {
 }
 /* any pixel work to do: sharpen is on by default, as on the Mac (CISharpenLuminance 0.55) */
 #include "studio-x0.inc"
+#include "studio-fx.inc"
 static double clamp01(double v) { return v < 0 ? 0 : v > 1 ? 1 : v; }
 /* src and dst are top-down BGRA; order as on the Mac: exposure, color controls, vibrance, warmth and tint, lighting */
 static void fx_apply(const BYTE *src, BYTE *dst, int w, int h) {
@@ -1569,6 +1572,9 @@ static void paint_preview(HDC d, RECT pr) {
     if (g_light) chips.push_back({std::wstring(L"LIGHT \x00B7 ") + LIGHTS[g_light], L"light:0"});
     if (g_overlay) chips.push_back({std::wstring(L"FRAME \x00B7 ") + FRAMES[g_overlay], L"frame:0"});
     if (fx_changed()) chips.push_back({L"PICTURE", L"fx:sliders"});
+    if (std::atomic_load(&g_lut)) chips.push_back({L"LUT", L"lut:off"});
+    if (g_follow) chips.push_back({L"FOLLOW ME", L"follow"});
+    fx_chips(chips);
     for (auto &c : chips) {
         std::wstring s = c.first + L"  \x2715";
         for (auto &ch : s) ch = (wchar_t)towupper(ch);
@@ -1611,6 +1617,7 @@ static void paint_terms(HDC d, RECT c) {
 }
 
 #include "studio-x.inc"
+#include "studio-fx-ui.inc"
 
 static void paint(HDC d, RECT c) {
     g_hits.clear();
@@ -1641,9 +1648,10 @@ static void paint(HDC d, RECT c) {
     if (tab_hidden(g_tab)) g_tab = L"APP";
     tab_bar(d, tabs, tabs_shown(), g_tab, H_TAB, f_monob);
     int y = tabs.bottom;
-    if (g_tab != L"APP" && g_tab != L"COACH") {
+    if (g_tab != L"APP" && g_tab != L"COACH" && g_tab != L"CHECK") {
         RECT subs = {sb.left, y, sb.right, y + S(32)};
         if (g_tab == L"CAMERA") tab_bar(d, subs, {L"CAMERAS", L"CAPABILITIES", L"TEST", L"COMPARE", L"DEVICE"}, g_sub_cam, H_SUB, f_monos);
+        else if (g_tab == L"STYLE") tab_bar(d, subs, {L"MASKS", L"FRAMES", L"GESTURES", L"ANALYSIS"}, g_sub_style, H_SUB, f_monos);
         else tab_bar(d, subs, {L"RAZER KIYO", L"PRESETS", L"SCREEN"}, g_sub_fx, H_SUB, f_monos);
         y = subs.bottom;
     }
@@ -1659,8 +1667,10 @@ static void paint(HDC d, RECT c) {
     else if (g_tab == L"CAMERA" && g_sub_cam == L"DEVICE") tab_device(f);
     else if (g_tab == L"CAMERA") tab_capabilities(f);
     else if (g_tab == L"COACH") tab_coach(f);
+    else if (g_tab == L"STYLE") tab_style(f);
+    else if (g_tab == L"CHECK") tab_check(f);
     else if (g_tab == L"EFFECTS" && g_sub_fx == L"RAZER KIYO") { tab_razer(f); pro_x(f); }
-    else if (g_tab == L"EFFECTS" && g_sub_fx == L"SCREEN") tab_screen(f);
+    else if (g_tab == L"EFFECTS" && g_sub_fx == L"SCREEN") { tab_screen(f); fx_screen_x(f); }
     else if (g_tab == L"EFFECTS") tab_presets(f);
     else tab_app(f);
     RestoreDC(d, save);
@@ -1730,6 +1740,7 @@ static void slider_at(const Hit &h, int x) {
     if (t < 0) t = 0;
     if (t > 1) t = 1;
     long v = h.lo + (long)(t * (double)(h.hi - h.lo) + 0.5);
+    if (fx_slider_at(h.ctl, v)) { InvalidateRect(g_wnd, NULL, FALSE); return; }
     if (h.ctl.rfind("fx:", 0) == 0) { /* a preview effect, not a camera control */
         for (int i = 0; i < FX_N; i++) if (h.ctl == std::string("fx:") + FX_DEFS[i].key) g_fxv[i] = v;
         fx_save();
@@ -1798,8 +1809,11 @@ static void nudge() {
         wav.insert(wav.end(), pb, pb + bytes);
     }
     PlaySoundW((LPCWSTR)wav.data(), NULL, SND_MEMORY | SND_ASYNC | SND_NODEFAULT);
-    g_shake_until = GetTickCount64() + 800;
-    SetTimer(g_wnd, TIMER_SHAKE, 16, NULL);
+    if (g_fxe) fxe_confetti(g_fxe); /* the engine shakes the frame itself (preview and virtual camera) and throws confetti */
+    else {
+        g_shake_until = GetTickCount64() + 800;
+        SetTimer(g_wnd, TIMER_SHAKE, 16, NULL);
+    }
 }
 
 /* updates: one request to GitHub's public releases API; nothing about the user is sent */
@@ -1844,7 +1858,7 @@ static void update_check(bool manual) {
 }
 
 static void button(const std::wstring &id) {
-    if (button_x(id)) return;
+    if (button_x(id) || fx_button(id)) { InvalidateRect(g_wnd, NULL, FALSE); return; }
     if (id == L"refresh") { refresh(); set_msg(L"Reading the camera\x2026"); }
     else if (id == L"fx:reset") { for (int i = 0; i < FX_N; i++) g_fxv[i] = FX_DEFS[i].def; g_light = g_overlay = 0; fx_save(); }
     else if (id == L"fx:sliders") { for (int i = 0; i < FX_N; i++) g_fxv[i] = FX_DEFS[i].def; fx_save(); }
@@ -1911,7 +1925,7 @@ static void click(POINT p) {
         if (!PtInRect(&h.r, p)) continue;
         switch (h.kind) {
         case H_TAB: g_tab = h.id; g_scroll = 0; break;
-        case H_SUB: (g_tab == L"CAMERA" ? g_sub_cam : g_sub_fx) = h.id; g_scroll = 0; break;
+        case H_SUB: (g_tab == L"CAMERA" ? g_sub_cam : g_tab == L"STYLE" ? g_sub_style : g_sub_fx) = h.id; g_scroll = 0; break;
         case H_TOGGLE: set_control(h.ctl, _wtol(h.id.c_str())); flush_pending(); KillTimer(g_wnd, TIMER_DEBOUNCE);
             enqueue(L"show --json", TAG_SHOW); break;
         case H_SLIDER: g_drag = (int)i; g_drag_ctl = h.ctl; SetCapture(g_wnd); slider_at(h, p.x); break;
@@ -1925,7 +1939,7 @@ static void click(POINT p) {
             break;
         }
         case H_SWITCH:
-            if (switch_x(h.id)) {}
+            if (switch_x(h.id) || fx_switch(h.id)) {}
             else if (h.id == L"mirror") { g_mirror = !g_mirror; reg_put(L"Mirror", g_mirror); }
             else if (h.id == L"updatedaily") {
                 g_update_daily = !g_update_daily;

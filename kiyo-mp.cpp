@@ -11,6 +11,7 @@
 #include <string.h>
 #include <algorithm>
 #include <chrono>
+#include <mutex>
 #include <string>
 #include <vector>
 #include <winrt/base.h>
@@ -281,9 +282,12 @@ void land(const std::vector<float> &l, int n, int res, const Roi &r, int w, int 
 bool g_track = false;
 Roi g_face{};
 
+std::mutex g_mx;  // one model run at a time: the camera's ML thread and CHECK both call in
+
 } // namespace
 
 int mp_init(const wchar_t *dir) {
+    std::lock_guard<std::mutex> lk(g_mx);
     g_why.clear();
     std::wstring d = dir;
     for (int k = 0; k < 5; k++) g_net[k] = Net{};
@@ -297,6 +301,7 @@ const wchar_t *mp_why() { return g_why.c_str(); }
 void mp_times(float *f, float *hd, float *m) { *f = g_ms[0]; *hd = g_ms[1]; *m = g_ms[2]; }
 
 int mp_face(const unsigned char *px, int w, int h, MpFace *out) {
+    std::lock_guard<std::mutex> lk(g_mx);
     if (!g_net[FDET].sess || !g_net[FLM].sess || w < 16 || h < 16) return -1;
     auto t0 = std::chrono::steady_clock::now();
     std::vector<float> x;
@@ -354,6 +359,7 @@ int mp_face(const unsigned char *px, int w, int h, MpFace *out) {
 }
 
 int mp_hands(const unsigned char *px, int w, int h, MpHand *out, int max) {
+    std::lock_guard<std::mutex> lk(g_mx);
     if (!g_net[HDET].sess || !g_net[HLM].sess || w < 16 || h < 16) return -1;
     auto t0 = std::chrono::steady_clock::now();
     static const int grid[3] = {32, 16, 8}, per[3] = {2, 2, 6};
@@ -389,6 +395,7 @@ int mp_hands(const unsigned char *px, int w, int h, MpHand *out, int max) {
 }
 
 int mp_mask(const unsigned char *px, int w, int h, unsigned char *mask) {
+    std::lock_guard<std::mutex> lk(g_mx);
     if (!g_net[SEG].sess || w < 16 || h < 16) return -1;
     auto t0 = std::chrono::steady_clock::now();
     const int R = MP_MASK;

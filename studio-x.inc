@@ -45,7 +45,7 @@ static std::wstring ini_get(const wchar_t *k, const wchar_t *def) {
 static void ini_put(const wchar_t *k, const std::wstring &v) { WritePrivateProfileStringW(L"studio", k, v.c_str(), settings_path().c_str()); }
 
 /* ---------- tab layout (the layout editor in APP) ---------- */
-static std::vector<std::wstring> g_order = {L"CAMERA", L"EFFECTS", L"COACH", L"APP"};
+static std::vector<std::wstring> g_order = {L"CAMERA", L"EFFECTS", L"STYLE", L"COACH", L"CHECK", L"APP"};
 static std::wstring g_hidden_tabs; /* "|COACH|" */
 static std::wstring g_start_tab = L"EFFECTS";
 static bool tab_hidden(const std::wstring &t) { return t != L"APP" && g_hidden_tabs.find(L"|" + t + L"|") != std::wstring::npos; }
@@ -572,8 +572,8 @@ static void ml_loop() {
     ULONGLONG last_face = 0, last_ocr = 0;
     while (!g_quit) {
         Sleep(50);
-        bool coach = g_coach_on, faces = g_follow || g_light == 6;
-        if (!coach && !faces) continue;
+        bool coach = g_coach_on, faces = g_follow || g_light == 6, fx = g_fx_ml;
+        if (!coach && !faces && !fx) continue;
         {
             std::lock_guard<std::mutex> l(g_mlmx);
             if (!g_ml_new) continue;
@@ -582,6 +582,7 @@ static void ml_loop() {
             h = g_mlh;
             g_ml_new = false;
         }
+        if (fx) fx_ml_pass(buf, w, h);
         ULONGLONG now = GetTickCount64();
         if (faces && now - last_face >= 200) {
             last_face = now;
@@ -659,7 +660,7 @@ static void allow_refresh() {
     g_allow_at = GetTickCount64();
     kiyoctl_async(L"allow list", 2);
 }
-static const wchar_t *TAB_N[] = {L"CAMERA", L"EFFECTS", L"COACH", L"APP"};
+static const wchar_t *TAB_N[] = {L"CAMERA", L"EFFECTS", L"STYLE", L"COACH", L"CHECK", L"APP"};
 static void app_x(Flow &f) {
     section(f, L"Camera off", g_privacy ? L"camera is off" : L"camera is on");
     card(f, [](Flow &in) {
@@ -839,6 +840,8 @@ static void x_start() {
     if (g_privacy) { g_privacy = false; privacy_apply(true); }
     else reg_put(L"privacy-seen", 0);
     if (reg_get(L"GuardOn", 0)) { g_guard_on = guard_start(); }
+    g_fxe = fxe_new();
+    fxx_load();
     g_ml = std::thread(ml_loop);
 }
 static void x_quit() {

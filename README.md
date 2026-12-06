@@ -78,7 +78,8 @@ virtual camera with effects.
 
 | Version | What you get |
 |---|---|
-| 0.6.0 / Studio 0.4.0 | **Every portable Mac feature (48 of 48)**: `razer`, `guard`, `privacy`, `allow`, `verify`; Studio gets TEST, COMPARE, DEVICE, a USB 2 warning, zoom spots, .cube LUTs, follow me and a face-aimed studio light, COACH, camera off (Ctrl+Alt+K), Guard, camera access and a tab layout editor. All effects on now run at 29 fps at 1080p (was 8-9). The ML effects that need a model are listed in [PARITY](docs/PARITY.md#ml-effects-that-are-not-on-windows-and-why) |
+| Studio 0.5.0 | **The Mac's video effects on Windows**: background blur, picture and scenes (studio, grid, sunset, office; aurora, flow, bokeh, pulse), eye contact, skins (dog, cat, bunny, shades, crown, with ears, cute eyes, tears on a pout), gestures (hearts, thumbs, peace, rock, wave, clap, confetti, with particles and shake), try-on looks, skin metrics and the CHECK tab. They run on five MediaPipe models (Apache-2.0) that `tools\fetch-models.ps1` downloads and hash-checks on your PC; Windows ML runs them. The effects take 6-8 ms a frame at 1080p on the MSI. LOOK AGE is not on Windows yet |
+| 0.6.0 / Studio 0.4.0 | **Every portable Mac feature (48 of 48)**: `razer`, `guard`, `privacy`, `allow`, `verify`; Studio gets TEST, COMPARE, DEVICE, a USB 2 warning, zoom spots, .cube LUTs, follow me and a face-aimed studio light, COACH, camera off (Ctrl+Alt+K), Guard, camera access and a tab layout editor. All effects on now run at 29 fps at 1080p (was 8-9). The ML effects that need a model are listed in [PARITY](docs/PARITY.md#video-effects) |
 | 0.5.0 / Studio 0.2.0 | **Closer to the Mac**: `kiyoctl info`, `models`, `fov`, `pantilt`, `zoom-preset`, `autoexpose`, `autowb`; Studio gets sharpen, lighting looks, frames, nudge, Fast/Best quality, a tray icon and menu, backups with RESTORE, a real update check and `kiyostudio://` links. Tested live on the MSI with a Razer Kiyo |
 | Studio 0.1.0 | **Kiyo Studio window** (`kiyo-studio.exe`): the Mac Studio window on Windows, with live preview, controls, presets, straight, autofocus, profiles and the terms screen. Terms version 2 covers it |
 | 0.4.1 | **Glare-aware autofocus**: `kiyo-sharp` leaves out blown-out spots (lamps, windows, a ring light's reflection) and the 2 pixels around them, so autofocus and `straight` lock on your subject, not the glare. On a drawn scene with glare, the old score peaked on the glare; the new one peaks on the subject, 55x above the glare stop (`test_sharp.exe`, in CI). Live on the MSI with the ring light on: 2 of 3 landings, the same as before (no regression) |
@@ -128,7 +129,14 @@ You need the Visual Studio C++ build tools (the free Build Tools for Visual Stud
 git clone https://github.com/maumoya/Kiyo-Studio-WIN
 cd Kiyo-Studio-WIN
 build.cmd          :: makes kiyoctl.exe, kiyo-sharp.exe, kiyo-studio.exe and kiyo-vcam.dll (warnings are errors)
+powershell -ExecutionPolicy Bypass -File tools\fetch-models.ps1   :: optional: the models for the video effects
 ```
+
+The video effects (blur, scenes, eye contact, skins, gestures, looks, CHECK) need five MediaPipe models. They are not
+in this repository: `tools\fetch-models.ps1` downloads them once into a `models` folder next to `kiyo-studio.exe`,
+checks each file against a fixed SHA-256 and converts it with `tools\onnxfix.exe`. This is the only step that goes
+online, and only when you run it. Without the models, everything else works and the effects say they need them.
+Credits and license: [NOTICE](NOTICE).
 
 `build.cmd` finds the build tools itself (vswhere), so a normal Command Prompt works. Put the folder on your
 `PATH`, or run `.\kiyoctl.exe` from it. Double-click `kiyo-studio.exe` for the window app; it shows the terms
@@ -143,6 +151,7 @@ provenance file (`.intoto.jsonl`); check a zip before you use it with
 - Delete the folder with `kiyoctl.exe`, `kiyo-sharp.exe` and `kiyo-studio.exe` (and take it off your `PATH` if you added it).
 - Delete `%USERPROFILE%\.kiyoctl` (your saved settings). That is the only file kiyoctl writes.
 - Delete any `%USERPROFILE%\.kiyoctl-<name>` profiles made in Kiyo Studio and `%USERPROFILE%\.kiyo-studio` (its window settings: terms accepted, mirror, camera, profile).
+- Delete the `models` folder next to `kiyo-studio.exe`, if you fetched the models.
 - Stop a running `kiyoctl watch` with Ctrl-C first.
 - Installed the virtual camera? Run `uninstall-vcam.ps1` (or UNINSTALL VIRTUAL CAMERA in Kiyo Studio's APP tab) first.
 
@@ -289,8 +298,9 @@ software cannot switch it): with its glare, autofocus passed 1 of 2; after `pres
 ## What it cannot do
 
 - **Virtual camera before Windows 11:** it needs build 22000 or newer. On Windows 10, pick the Kiyo itself in calls.
-- **Background blur, scenes, eye contact, masks, gestures, try-on, analysis, CHECK:** Windows has no built-in API
-  for these and each needs a model that has not been admitted yet ([why](docs/PARITY.md#ml-effects-that-are-not-on-windows-and-why)).
+- **LOOK AGE:** not on Windows yet ([parity](docs/PARITY.md#video-effects)).
+- **Video effects without the models:** blur, scenes, eye contact, skins, gestures, looks and CHECK need the models
+  from `tools\fetch-models.ps1` (above).
 - **The ring light:** brightness is the physical dial on the camera; there is no USB control for it.
 - **Firmware:** kiyoctl never reads or writes firmware.
 
@@ -349,5 +359,5 @@ More of my work: [Kiyo Studio for Mac](https://github.com/maumoya/Kiyo-Studio-MA
 
 ## License
 
-MIT. Copyright (c) 2026 Mauricio Alonso Moya Tapia. See [LICENSE](LICENSE).
+MIT. Copyright (c) 2026 Mauricio Alonso Moya Tapia. See [LICENSE](LICENSE). The video effects' models are Apache-2.0: see [NOTICE](NOTICE).
 "Razer" and "Kiyo" are trademarks of Razer Inc., used here only to say which camera this works with.
