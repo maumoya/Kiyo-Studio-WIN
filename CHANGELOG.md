@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Docs: README now matches the Mac look, with 6 real-output pictures (was 3) rendered from captured `kiyoctl` output (`assets/make-term.py`), and a new TERMS.md.
+
 ## Kiyo Studio 0.1.0 - 2026-12-05
 
 - New `kiyo-studio.exe`: the Mac Studio window on Windows (Win32, GDI and Media Foundation; no extra libraries).
