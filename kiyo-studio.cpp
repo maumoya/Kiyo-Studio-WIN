@@ -34,6 +34,7 @@
 #include <string>
 #include <thread>
 #include <vector>
+#include "vcam.h"
 
 #pragma comment(lib, "user32.lib")
 #pragma comment(lib, "gdi32.lib")
@@ -136,6 +137,7 @@ static bool usb_match(const wchar_t *link, const std::wstring &usb) {
     return l.find(w) != std::wstring::npos;
 }
 
+static void vcam_feed();
 static void capture_loop(std::wstring usb) {
     HRESULT hr = CoInitializeEx(NULL, COINIT_MULTITHREADED);
     bool co = SUCCEEDED(hr);
@@ -235,6 +237,7 @@ static void capture_loop(std::wstring usb) {
             b->Release();
         }
         s->Release();
+        vcam_feed();
         frames++;
         ULONGLONG now = GetTickCount64();
         if (now - t0 >= 1000) {
@@ -275,7 +278,7 @@ enum { FX_EXP, FX_BRI, FX_CON, FX_SAT, FX_VIB, FX_WARM, FX_TINT, FX_SHARP, FX_N 
 static const wchar_t *LIGHTS[] = {L"natural", L"warm", L"cool", L"noir", L"vivid", L"sunset", L"studio", L"neon"};
 static const wchar_t *FRAMES[] = {L"none", L"neon", L"film", L"gold", L"polaroid", L"hearts"};
 static long g_fxv[FX_N] = {0, 0, 100, 100, 0, 0, 0, 55};
-static std::vector<int> g_luma;
+static thread_local std::vector<int> g_luma; /* the preview and the virtual camera feed run fx_apply on two threads */
 static ULONGLONG g_shake_until = 0; /* NUDGE: the picture shakes until this tick */
 static int g_light = 0, g_overlay = 0;
 static std::vector<BYTE> g_fxbuf;
@@ -622,6 +625,108 @@ static void backup_profile(const std::wstring &name) {
 }
 
 /* ---------- settings in %USERPROFILE%\\.kiyo-studio (a small text file; no registry keys) ---------- */
+/* ---------- the opt-in virtual camera: feed it this preview (with effects, not mirrored) ---------- */
+/* kiyo-vcam.dll (installed by the owner with install-vcam.ps1) creates the shared memory when an app opens the
+   "Kiyo Studio" camera. The capture thread opens it, and only while an app is taking frames writes 1280x720 BGRA. */
+static HANDLE g_vc_map;
+static KiyoVcamHdr *g_vc_hdr;
+static ULONGLONG g_vc_try;
+static std::atomic<bool> g_vc_watching{false};
+static void vcam_feed() {
+    ULONGLONG now = GetTickCount64();
+    if (!g_vc_hdr) {
+        if (now - g_vc_try < 1000) return;
+        g_vc_try = now;
+        g_vc_map = OpenFileMappingW(FILE_MAP_READ | FILE_MAP_WRITE, FALSE, L"Global\\" KIYO_VCAM_MAP);
+        if (!g_vc_map) g_vc_map = OpenFileMappingW(FILE_MAP_READ | FILE_MAP_WRITE, FALSE, L"Local\\" KIYO_VCAM_MAP);
+        if (!g_vc_map) return;
+        g_vc_hdr = (KiyoVcamHdr *)MapViewOfFile(g_vc_map, FILE_MAP_READ | FILE_MAP_WRITE, 0, 0, KIYO_VCAM_BYTES);
+        if (!g_vc_hdr) { CloseHandle(g_vc_map); g_vc_map = NULL; return; }
+    }
+    bool watching = now - g_vc_hdr->reader < KIYO_VCAM_IDLE_MS;
+    g_vc_watching = watching;
+    if (!watching) return;
+    static thread_local std::vector<BYTE> in, out;
+    const int W = KIYO_VCAM_W, H = KIYO_VCAM_H;
+    in.resize((size_t)W * H * 4);
+    {
+        std::lock_guard<std::mutex> l(g_fmx);
+        int w = g_fw, h = g_fh;
+        if (w <= 0 || h <= 0 || g_frame.size() < (size_t)w * h * 4) return;
+        /* centre-crop to 16:9, then nearest scale to 1280x720 */
+        int cw = w, ch = h, x0 = 0, y0 = 0;
+        if ((long long)w * 9 > (long long)h * 16) { cw = h * 16 / 9; x0 = (w - cw) / 2; }
+        else { ch = w * 9 / 16; y0 = (h - ch) / 2; }
+        for (int y = 0; y < H; y++) {
+            const BYTE *s = &g_frame[((size_t)(y0 + y * ch / H) * w + x0) * 4];
+            UINT32 *d = (UINT32 *)&in[(size_t)y * W * 4];
+            for (int x = 0; x < W; x++) d[x] = ((const UINT32 *)s)[x * cw / W];
+        }
+    }
+    const BYTE *px = in.data();
+    if (fx_active()) {
+        out.resize(in.size());
+        fx_apply(in.data(), out.data(), W, H);
+        px = out.data();
+    }
+    KiyoVcamHdr *h = g_vc_hdr;
+    InterlockedIncrement(&h->seq); /* odd: writing */
+    h->magic = KIYO_VCAM_MAGIC;
+    h->w = W;
+    h->h = H;
+    memcpy((BYTE *)h + sizeof(KiyoVcamHdr), px, (size_t)W * H * 4);
+    h->tick = GetTickCount64();
+    InterlockedIncrement(&h->seq); /* even: done */
+}
+
+/* installed = the COM class is in HKLM; supported = Windows has MFCreateVirtualCamera (Windows 11, build 22000+) */
+static bool vcam_installed() {
+    HKEY k;
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"Software\\Classes\\CLSID\\" KIYO_VCAM_CLSID_STR L"\\InprocServer32", 0, KEY_READ | KEY_WOW64_64KEY, &k)) return false;
+    RegCloseKey(k);
+    return true;
+}
+static bool vcam_supported() {
+    HMODULE m = LoadLibraryExW(L"mfsensorgroup.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    bool ok = m && GetProcAddress(m, "MFCreateVirtualCamera");
+    if (m) FreeLibrary(m);
+    return ok;
+}
+static std::wstring exe_dir() {
+    wchar_t p[MAX_PATH];
+    DWORD n = GetModuleFileNameW(NULL, p, MAX_PATH);
+    std::wstring s(p, n);
+    size_t i = s.find_last_of(L'\\');
+    return i == std::wstring::npos ? L"." : s.substr(0, i);
+}
+/* INSTALL / UNINSTALL: the owner's own click, then Windows' own UAC prompt; nothing elevates silently */
+static void vcam_admin(bool install) {
+    std::wstring dir = exe_dir(), script = dir + (install ? L"\\install-vcam.ps1" : L"\\uninstall-vcam.ps1");
+    if (GetFileAttributesW(script.c_str()) == INVALID_FILE_ATTRIBUTES || (install && GetFileAttributesW((dir + L"\\kiyo-vcam.dll").c_str()) == INVALID_FILE_ATTRIBUTES)) {
+        set_msg(L"install-vcam.ps1, uninstall-vcam.ps1 and kiyo-vcam.dll must sit next to kiyo-studio.exe (they are in the release zip).", true);
+        return;
+    }
+    const wchar_t *ask = install
+        ? L"Install the Kiyo Studio virtual camera?\n\n"
+          L"Windows asks for an administrator next. It copies kiyo-vcam.dll to Program Files\\Kiyo Studio, registers one COM class "
+          L"(HKLM\\Software\\Classes\\CLSID\\" KIYO_VCAM_CLSID_STR L") and adds the camera \"Kiyo Studio\" for every user.\n\n"
+          L"Apps then see this preview, with its picture effects. UNINSTALL removes all of it."
+        : L"Uninstall the Kiyo Studio virtual camera?\n\nWindows asks for an administrator next. It removes the camera, the COM class and the DLL.";
+    if (MessageBoxW(g_wnd, ask, L"Kiyo Studio", MB_OKCANCEL | MB_ICONQUESTION) != IDOK) return;
+    wchar_t sys[MAX_PATH];
+    GetSystemDirectoryW(sys, MAX_PATH);
+    std::wstring ps = std::wstring(sys) + L"\\WindowsPowerShell\\v1.0\\powershell.exe";
+    std::wstring args = L"-NoProfile -ExecutionPolicy Bypass -File \"" + script + L"\" -Pause";
+    SHELLEXECUTEINFOW se = {sizeof se};
+    se.hwnd = g_wnd;
+    se.lpVerb = L"runas";
+    se.lpFile = ps.c_str();
+    se.lpParameters = args.c_str();
+    se.nShow = SW_SHOWNORMAL;
+    if (ShellExecuteExW(&se)) set_msg(install ? L"Installing in the PowerShell window; this card updates when it is done." : L"Uninstalling in the PowerShell window\x2026");
+    else set_msg(GetLastError() == ERROR_CANCELLED ? L"Cancelled: nothing changed." : L"Could not start PowerShell as administrator.", true);
+}
+
 static std::wstring settings_path() {
     wchar_t home[MAX_PATH] = L".";
     GetEnvironmentVariableW(L"USERPROFILE", home, MAX_PATH);
@@ -1140,6 +1245,21 @@ static void tab_app(Flow &f) {
         in.y += S(34);
         para(in, L"A newer release opens its page; nothing downloads by itself.", C_SECOND, f_small);
     });
+    static ULONGLONG vc_at;
+    static bool vc_inst, vc_ok;
+    if (GetTickCount64() - vc_at > 2000) { vc_at = GetTickCount64(); vc_inst = vcam_installed(); vc_ok = vcam_supported(); }
+    section(f, L"Virtual camera", vc_inst ? (g_vc_watching ? L"in use" : L"installed") : L"off");
+    card(f, [](Flow &in) {
+        if (!vc_ok && !vc_inst) { para(in, L"Needs Windows 11 (build 22000 or newer).", C_SECOND, f_small); return; }
+        para(in, vc_inst ? (g_vc_watching ? L"An app is using the Kiyo Studio camera now: it gets this preview with its picture effects (not mirrored, no frames or nudge)."
+                                          : L"Apps can pick \"Kiyo Studio\" as their camera. Keep this window open (or in the tray) to send the picture.")
+                         : L"Off. Lets Teams, Zoom or the browser use this preview with its effects. Installing asks Windows for an administrator once.",
+             C_SECOND, f_small);
+        const wchar_t *l = vc_inst ? L"UNINSTALL VIRTUAL CAMERA" : L"INSTALL VIRTUAL CAMERA";
+        int bw = button_w(in.d, l);
+        outline_button(in.d, {in.x, in.y, in.x + bw, in.y + S(26)}, l, vc_inst ? C_SECOND : C_NEON, true, vc_inst ? L"vcam:uninstall" : L"vcam:install");
+        in.y += S(34);
+    });
     auto bl = backup_list();
     section(f, L"Backups", L"last " + std::to_wstring(bl.size()));
     card(f, [&bl](Flow &in) {
@@ -1638,6 +1758,7 @@ static void button(const std::wstring &id) {
         if (g_cap_run) preview_start();
         set_msg(g_fast ? L"Quality: Fast 720p." : L"Quality: Best 1080p.");
     } else if (id == L"browser") ShellExecuteW(g_wnd, L"open", L"https://webcamtests.com/", NULL, NULL, SW_SHOWNORMAL);
+    else if (id == L"vcam:install" || id == L"vcam:uninstall") vcam_admin(id == L"vcam:install");
     else if (id == L"openbackups") ShellExecuteW(g_wnd, L"open", backup_dir().c_str(), NULL, NULL, SW_SHOWNORMAL);
     else if (id == L"backups:more") g_all_backups = !g_all_backups;
     else if (id.rfind(L"restore:", 0) == 0) {

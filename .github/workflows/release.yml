@@ -31,7 +31,7 @@ jobs:
         shell: pwsh
         env:
           TAG: ${{ github.ref_name }}
-        run: Compress-Archive -Path kiyoctl.exe, kiyo-sharp.exe, kiyo-studio.exe, README.md, LICENSE, SECURITY.md -DestinationPath "kiyoctl-$env:TAG-windows.zip"
+        run: Compress-Archive -Path kiyoctl.exe, kiyo-sharp.exe, kiyo-studio.exe, kiyo-vcam.dll, install-vcam.ps1, uninstall-vcam.ps1, README.md, LICENSE, SECURITY.md -DestinationPath "kiyoctl-$env:TAG-windows.zip"
 
       - name: Signed SLSA provenance
         id: attest

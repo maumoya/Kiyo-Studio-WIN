@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Virtual camera, opt-in (Windows 11): `kiyo-vcam.dll` adds a camera called "Kiyo Studio" that sends Studio's preview
+  with its picture effects (1280x720, 30 fps, not mirrored). You install it yourself with `install-vcam.ps1` or the
+  APP tab's INSTALL VIRTUAL CAMERA (Windows' own administrator prompt); `uninstall-vcam.ps1` removes it. README says
+  exactly what it registers. `test_vcam.exe` checks it without installing (28 checks).
 - Docs: README now matches the Mac look, with 6 real-output pictures (was 3) rendered from captured `kiyoctl` output (`assets/make-term.py`), and a new TERMS.md.
 - Website: new Windows page (`docs/index.html`) in the Mac look, with real-output pictures, linked from the README.
 
