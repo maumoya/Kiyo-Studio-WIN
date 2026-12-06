@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Kiyo Studio 0.4.0: CAMERA > TEST (fps, dropped, format, bitrate, noise, score), COMPARE (5 s per camera) and
+  DEVICE (firmware, USB, driver), USB 2 warning, zoom spots 1-5, .cube LUTs, follow me and a face-aimed studio light
+  (Windows FaceDetector), COACH tab (Windows OcrEngine and SAPI voice), APP camera off (Ctrl+Alt+K), Guard switch,
+  VERIFY FILES, camera access list and a tab layout editor. Capture retries on YUY2 when MJPEG fails.
+- Studio speed at 1080p, live on the MSI: all effects on 8-9 fps to 29 fps (rows run on up to 8 cores), LUT only
+  24 to 31 fps (tetrahedral interpolation). No new libraries or models: in-box Windows APIs only.
+- Parity: 48 of 48 portable Mac features (was 33). `docs/PARITY.md` lists the 8 ML effects that need a model and why
+  none is shipped yet.
 - Virtual camera, opt-in (Windows 11): `kiyo-vcam.dll` adds a camera called "Kiyo Studio" that sends Studio's preview
   with its picture effects (1280x720, 30 fps, not mirrored). You install it yourself with `install-vcam.ps1` or the
   APP tab's INSTALL VIRTUAL CAMERA (Windows' own administrator prompt); `uninstall-vcam.ps1` removes it. README says

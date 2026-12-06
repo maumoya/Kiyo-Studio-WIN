@@ -35,6 +35,11 @@
 #include <thread>
 #include <vector>
 #include "vcam.h"
+#include <commdlg.h>
+#include "ml.h"
+#include <memory>
+#include <regex>
+#include <utility>
 
 #pragma comment(lib, "user32.lib")
 #pragma comment(lib, "gdi32.lib")
@@ -48,7 +53,7 @@
 #pragma comment(lib, "winmm.lib")
 #pragma comment(lib, "winhttp.lib")
 
-#define APP_VERSION L"0.2.0"
+#define APP_VERSION L"0.4.0"
 #define IDR_TERMS 101
 #define WM_APP_FRAME (WM_APP + 1)
 #define WM_APP_LINE (WM_APP + 2)
@@ -137,7 +142,31 @@ static bool usb_match(const wchar_t *link, const std::wstring &usb) {
     return l.find(w) != std::wstring::npos;
 }
 
+static void cap_post_copy();
 static void vcam_feed();
+static bool g_yuy2 = false; /* true once capture fell back from MJPEG to YUY2 */
+/* Picks the biggest YUY2 native type (up to 1080p, or 720p in Fast mode). */
+static HRESULT cap_try_yuy2(IMFSourceReader *rd, bool fast) {
+    DWORD best = (DWORD)-1;
+    UINT64 bestpx = 0;
+    IMFMediaType *t = NULL;
+    for (DWORD i = 0; SUCCEEDED(rd->GetNativeMediaType((DWORD)MF_SOURCE_READER_FIRST_VIDEO_STREAM, i, &t)); i++) {
+        GUID sub = GUID_NULL;
+        UINT32 w = 0, h = 0;
+        t->GetGUID(MF_MT_SUBTYPE, &sub);
+        MFGetAttributeSize(t, MF_MT_FRAME_SIZE, &w, &h);
+        UINT64 px = (UINT64)w * h;
+        if (sub == MFVideoFormat_YUY2 && w <= (fast ? 1280u : 1920u) && h <= (fast ? 720u : 1080u) && px > bestpx) { bestpx = px; best = i; }
+        t->Release();
+    }
+    if (best == (DWORD)-1) return E_FAIL;
+    HRESULT hr = rd->GetNativeMediaType((DWORD)MF_SOURCE_READER_FIRST_VIDEO_STREAM, best, &t);
+    if (FAILED(hr)) return hr;
+    hr = rd->SetCurrentMediaType((DWORD)MF_SOURCE_READER_FIRST_VIDEO_STREAM, NULL, t);
+    t->Release();
+    return hr;
+}
+
 static void capture_loop(std::wstring usb) {
     HRESULT hr = CoInitializeEx(NULL, COINIT_MULTITHREADED);
     bool co = SUCCEEDED(hr);
@@ -193,7 +222,14 @@ static void capture_loop(std::wstring usb) {
         MFCreateMediaType(&out);
         out->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video);
         out->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_RGB32);
-        if (FAILED(rd->SetCurrentMediaType((DWORD)MF_SOURCE_READER_FIRST_VIDEO_STREAM, NULL, out))) err = L"NO RGB OUTPUT";
+        HRESULT hro = rd->SetCurrentMediaType((DWORD)MF_SOURCE_READER_FIRST_VIDEO_STREAM, NULL, out);
+        if (FAILED(hro)) {
+            /* MJPEG the decoder cannot take (a broken Kiyo firmware stream): retry on raw YUY2, as the Mac app does */
+            hro = cap_try_yuy2(rd, g_fast);
+            if (SUCCEEDED(hro)) hro = rd->SetCurrentMediaType((DWORD)MF_SOURCE_READER_FIRST_VIDEO_STREAM, NULL, out);
+            if (SUCCEEDED(hro)) g_yuy2 = true;
+        }
+        if (FAILED(hro)) err = L"NO RGB OUTPUT";
         out->Release();
     }
     UINT32 w = 0, h = 0;
@@ -211,12 +247,32 @@ static void capture_loop(std::wstring usb) {
     PostMessage(g_wnd, WM_APP_PREVIEW, 0, 0);
     ULONGLONG t0 = GetTickCount64();
     int frames = 0;
+    bool got = false;
     while (err.empty() && g_cap_run) {
         DWORD flags = 0;
         IMFSample *s = NULL;
-        if (FAILED(rd->ReadSample((DWORD)MF_SOURCE_READER_FIRST_VIDEO_STREAM, 0, NULL, &flags, NULL, &s))) { err = L"STREAM STOPPED"; break; }
+        if (FAILED(rd->ReadSample((DWORD)MF_SOURCE_READER_FIRST_VIDEO_STREAM, 0, NULL, &flags, NULL, &s))) {
+            /* the MJPEG stream broke before any frame: switch to YUY2 once instead of giving up */
+            if (!g_yuy2 && !got && SUCCEEDED(cap_try_yuy2(rd, g_fast))) {
+                IMFMediaType *o2 = NULL;
+                MFCreateMediaType(&o2);
+                o2->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video);
+                o2->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_RGB32);
+                HRESULT h2 = rd->SetCurrentMediaType((DWORD)MF_SOURCE_READER_FIRST_VIDEO_STREAM, NULL, o2);
+                o2->Release();
+                g_yuy2 = true;
+                if (SUCCEEDED(h2)) {
+                    IMFMediaType *cur = NULL;
+                    if (SUCCEEDED(rd->GetCurrentMediaType((DWORD)MF_SOURCE_READER_FIRST_VIDEO_STREAM, &cur))) { MFGetAttributeSize(cur, MF_MT_FRAME_SIZE, &w, &h); cur->Release(); }
+                    continue;
+                }
+            }
+            err = L"STREAM STOPPED";
+            break;
+        }
         if (flags & MF_SOURCE_READERF_ENDOFSTREAM) { err = L"STREAM STOPPED"; break; }
         if (!s) continue;
+        got = true;
         IMFMediaBuffer *b = NULL;
         if (SUCCEEDED(s->ConvertToContiguousBuffer(&b))) {
             IMF2DBuffer *b2 = NULL;
@@ -231,6 +287,7 @@ static void capture_loop(std::wstring usb) {
                 for (UINT32 y = 0; y < h; y++) memcpy(&g_frame[(size_t)y * w * 4], p + (LONG_PTR)y * pitch, (size_t)w * 4);
                 g_fw = (int)w;
                 g_fh = (int)h;
+                cap_post_copy();
             }
             if (locked2d) b2->Unlock2D(); else if (p) b->Unlock();
             if (b2) b2->Release();
@@ -289,10 +346,11 @@ static bool fx_changed() {
     return false;
 }
 /* any pixel work to do: sharpen is on by default, as on the Mac (CISharpenLuminance 0.55) */
-static bool fx_active() { return fx_changed() || g_light != 0 || g_fxv[FX_SHARP] > 0; }
+#include "studio-x0.inc"
 static double clamp01(double v) { return v < 0 ? 0 : v > 1 ? 1 : v; }
 /* src and dst are top-down BGRA; order as on the Mac: exposure, color controls, vibrance, warmth and tint, lighting */
 static void fx_apply(const BYTE *src, BYTE *dst, int w, int h) {
+    std::shared_ptr<const Lut> lut = std::atomic_load(&g_lut);
     double ev = pow(2.0, g_fxv[FX_EXP] / 100.0), br = g_fxv[FX_BRI] / 100.0, con = g_fxv[FX_CON] / 100.0;
     double sat = g_fxv[FX_SAT] / 100.0, vib = g_fxv[FX_VIB] / 100.0, wa = g_fxv[FX_WARM] / 100.0, ti = g_fxv[FX_TINT] / 100.0;
     double gr = 1 + 0.12 * wa, gg = 1 - 0.08 * ti, gb = 1 - 0.12 * wa;
@@ -305,11 +363,14 @@ static void fx_apply(const BYTE *src, BYTE *dst, int w, int h) {
     /* studio: a key light over the middle of the picture (the Mac centres it on the face; with no face it uses the
        centre too): radial mask r = 0.2 W, white inside r/2, black past 1.9 r; lit = +0.55 EV, gains 1.04/1/0.97, shadows lifted */
     double scx = w / 2.0, scy = h / 2.0, sr0 = 0.2 * w * 0.5, sr1 = 0.2 * w * 1.9, lit_ev = pow(2.0, 0.55);
+    { double fn[4]; if (g_light == 6 && face_get(fn)) { scx = (fn[0] + fn[2] / 2) * w; scy = (fn[1] + fn[3] / 2) * h; } }
     /* per-channel tone curve: exposure, brightness, contrast (CIColorControls order), then the channel gain */
     double tone[256];
     for (int i = 0; i < 256; i++) tone[i] = clamp01(((i / 255.0) * ev + br - 0.5) * con + 0.5);
     bool color = sat != 1 || vib != 0 || sunset;
-    for (int y = 0; y < h; y++) {
+    /* rows in bands, one per core (at most 8): 1080p with the studio light and a LUT kept 30 fps only this way */
+    auto band = [&](int y0, int y1) {
+    for (int y = y0; y < y1; y++) {
         const BYTE *s = src + (size_t)y * w * 4;
         BYTE *d = dst + (size_t)y * w * 4;
         double fy = h > 1 ? (double)y / (h - 1) : 0;
@@ -352,12 +413,21 @@ static void fx_apply(const BYTE *src, BYTE *dst, int w, int h) {
                 g = g * 0.65 + soft(g, cg) * 0.35;
                 b = b * 0.65 + soft(b, cb) * 0.35;
             }
+            if (lut) lut_apply(*lut, r, g, b);
             d[0] = (BYTE)(clamp01(b) * 255 + 0.5);
             d[1] = (BYTE)(clamp01(g) * 255 + 0.5);
             d[2] = (BYTE)(clamp01(r) * 255 + 0.5);
             d[3] = 255;
         }
     }
+    };
+    int nt = (int)std::thread::hardware_concurrency();
+    if (nt > 8) nt = 8;
+    if (nt < 1 || h < 64) nt = 1;
+    std::vector<std::thread> pool;
+    for (int t = 1; t < nt; t++) pool.emplace_back(band, h * t / nt, h * (t + 1) / nt);
+    band(0, h / nt);
+    for (auto &th : pool) th.join();
     /* sharpen: luminance unsharp mask (3x3 box), so colors do not fringe */
     double amt = g_fxv[FX_SHARP] / 100.0;
     if (amt > 0 && w > 2 && h > 2) {
@@ -388,6 +458,7 @@ static void preview_stop() {
 }
 
 static void preview_start() {
+    if (g_privacy) return; /* camera off: the Razer camera stays closed */
     if (g_wnd && !IsWindowVisible(g_wnd)) return; /* hidden to the tray: keep the camera closed */
     preview_stop();
     g_cap_run = true;
@@ -646,6 +717,18 @@ static void vcam_feed() {
     bool watching = now - g_vc_hdr->reader < KIYO_VCAM_IDLE_MS;
     g_vc_watching = watching;
     if (!watching) return;
+    if (g_privacy) { /* camera off: apps get the CAMERA OFF card, never the camera */
+        const std::vector<BYTE> &card = privacy_card();
+        KiyoVcamHdr *ph = g_vc_hdr;
+        InterlockedIncrement(&ph->seq);
+        ph->magic = KIYO_VCAM_MAGIC;
+        ph->w = KIYO_VCAM_W;
+        ph->h = KIYO_VCAM_H;
+        memcpy((BYTE *)ph + sizeof(KiyoVcamHdr), card.data(), card.size());
+        ph->tick = GetTickCount64();
+        InterlockedIncrement(&ph->seq);
+        return;
+    }
     static thread_local std::vector<BYTE> in, out;
     const int W = KIYO_VCAM_W, H = KIYO_VCAM_H;
     in.resize((size_t)W * H * 4);
@@ -845,6 +928,9 @@ static int button_w(HDC d, const std::wstring &label) { return text_w(d, label, 
 
 /* ---------- layout and paint ---------- */
 struct Flow { HDC d; int x, w, y, top, bottom; };
+static void smart_x(Flow &f);
+static void presets_x(Flow &f);
+static void app_x(Flow &f);
 
 static void section(Flow &f, const std::wstring &title, const std::wstring &trailing = L"") {
     f.y += S(10);
@@ -952,7 +1038,7 @@ static void tab_bar(HDC d, RECT r, const std::vector<std::wstring> &tabs, const 
     }
 }
 
-static bool kiyo_driven() { return g_usb == L"1532:0e03" || g_usb == L"1532:0e05"; }
+static bool kiyo_driven() { return g_usb == L"1532:0e03" || g_usb == L"1532:0e05" || g_usb == L"1532:0e08"; }
 
 static void tab_razer(Flow &f) {
     if (g_ctl.empty()) {
@@ -1052,9 +1138,10 @@ static void tab_screen(Flow &f) {
         outline_button(in.d, {in.x, in.y, in.x + w, in.y + S(26)}, L"NUDGE", C_NEON, true, L"nudge");
         in.y += S(34);
         para(in, L"Shakes the picture for a moment and plays the buzz on this PC. On the Mac everyone in the call sees it; "
-                 L"on Windows only this preview shakes until the virtual camera (Phase 2) is in.", C_SECOND, f_small);
+                 L"on Windows it shakes this preview.", C_SECOND, f_small);
     });
-    para(f, L"These effects change this preview only, as the Mac's SCREEN tab does before its virtual camera. "
+    smart_x(f);
+    para(f, L"These effects change this preview and the Kiyo Studio virtual camera (APP tab). "
             L"Apps that read the Razer Kiyo directly still get the plain picture; the hardware settings are on RAZER KIYO.", C_SECOND, f_small);
 }
 
@@ -1097,6 +1184,7 @@ static void tab_presets(Flow &f) {
         f.y += S(34);
         para(f, L"SCREEN: filming a monitor, short manual exposure, auto focus off.", C_SECOND, f_small);
     }
+    presets_x(f);
 }
 
 static void tab_cameras(Flow &f) {
@@ -1121,7 +1209,7 @@ static void tab_cameras(Flow &f) {
     }
     card(f, [](Flow &in) {
         para(in, L"The preview follows the camera that the controls drive. Firmware is never flashed from this app. "
-                 L"The Kiyo Studio virtual camera (effects in Zoom, Teams, OBS) is Phase 2 on Windows.", C_SECOND, f_small);
+                 L"TEST scores this camera; COMPARE runs it on every camera; DEVICE shows what Windows knows.", C_SECOND, f_small);
     });
 }
 
@@ -1221,7 +1309,7 @@ static void tab_app(Flow &f) {
     section(f, L"Use in calls");
     card(f, [](Flow &in) {
         para(in, L"On Windows, pick the Razer Kiyo itself in Zoom, Teams or OBS: every setting made here stays in the camera. "
-                 L"The Kiyo Studio virtual camera with effects is Phase 2.", C_SECOND, f_small);
+                 L"Or pick \"Kiyo Studio\" (the opt-in virtual camera, below) to get the effects too.", C_SECOND, f_small);
         int w = button_w(in.d, L"TEST IN BROWSER");
         outline_button(in.d, {in.x, in.y, in.x + w, in.y + S(26)}, L"TEST IN BROWSER", C_NEON, true, L"browser");
         in.y += S(34);
@@ -1260,6 +1348,7 @@ static void tab_app(Flow &f) {
         outline_button(in.d, {in.x, in.y, in.x + bw, in.y + S(26)}, l, vc_inst ? C_SECOND : C_NEON, true, vc_inst ? L"vcam:uninstall" : L"vcam:install");
         in.y += S(34);
     });
+    app_x(f);
     auto bl = backup_list();
     section(f, L"Backups", L"last " + std::to_wstring(bl.size()));
     card(f, [&bl](Flow &in) {
@@ -1521,6 +1610,8 @@ static void paint_terms(HDC d, RECT c) {
          f_small, C_SECOND);
 }
 
+#include "studio-x.inc"
+
 static void paint(HDC d, RECT c) {
     g_hits.clear();
     fill(d, c, C_CANVAS);
@@ -1547,11 +1638,12 @@ static void paint(HDC d, RECT c) {
     fill(d, sb, C_SURFACE);
     line(d, sb.left, sb.top, sb.left, sb.bottom, C_BORDER);
     RECT tabs = {sb.left, sb.top, sb.right, sb.top + S(38)};
-    tab_bar(d, tabs, {L"CAMERA", L"EFFECTS", L"APP"}, g_tab, H_TAB, f_monob);
+    if (tab_hidden(g_tab)) g_tab = L"APP";
+    tab_bar(d, tabs, tabs_shown(), g_tab, H_TAB, f_monob);
     int y = tabs.bottom;
-    if (g_tab != L"APP") {
+    if (g_tab != L"APP" && g_tab != L"COACH") {
         RECT subs = {sb.left, y, sb.right, y + S(32)};
-        if (g_tab == L"CAMERA") tab_bar(d, subs, {L"CAMERAS", L"CAPABILITIES"}, g_sub_cam, H_SUB, f_monos);
+        if (g_tab == L"CAMERA") tab_bar(d, subs, {L"CAMERAS", L"CAPABILITIES", L"TEST", L"COMPARE", L"DEVICE"}, g_sub_cam, H_SUB, f_monos);
         else tab_bar(d, subs, {L"RAZER KIYO", L"PRESETS", L"SCREEN"}, g_sub_fx, H_SUB, f_monos);
         y = subs.bottom;
     }
@@ -1562,8 +1654,12 @@ static void paint(HDC d, RECT c) {
     Flow f = {d, content.left + S(14), (content.right - content.left) - S(28), content.top + S(8) - g_scroll, content.top, content.bottom};
     size_t first = g_hits.size();
     if (g_tab == L"CAMERA" && g_sub_cam == L"CAMERAS") tab_cameras(f);
+    else if (g_tab == L"CAMERA" && g_sub_cam == L"TEST") tab_test(f);
+    else if (g_tab == L"CAMERA" && g_sub_cam == L"COMPARE") tab_compare(f);
+    else if (g_tab == L"CAMERA" && g_sub_cam == L"DEVICE") tab_device(f);
     else if (g_tab == L"CAMERA") tab_capabilities(f);
-    else if (g_tab == L"EFFECTS" && g_sub_fx == L"RAZER KIYO") tab_razer(f);
+    else if (g_tab == L"COACH") tab_coach(f);
+    else if (g_tab == L"EFFECTS" && g_sub_fx == L"RAZER KIYO") { tab_razer(f); pro_x(f); }
     else if (g_tab == L"EFFECTS" && g_sub_fx == L"SCREEN") tab_screen(f);
     else if (g_tab == L"EFFECTS") tab_presets(f);
     else tab_app(f);
@@ -1748,6 +1844,7 @@ static void update_check(bool manual) {
 }
 
 static void button(const std::wstring &id) {
+    if (button_x(id)) return;
     if (id == L"refresh") { refresh(); set_msg(L"Reading the camera\x2026"); }
     else if (id == L"fx:reset") { for (int i = 0; i < FX_N; i++) g_fxv[i] = FX_DEFS[i].def; g_light = g_overlay = 0; fx_save(); }
     else if (id == L"fx:sliders") { for (int i = 0; i < FX_N; i++) g_fxv[i] = FX_DEFS[i].def; fx_save(); }
@@ -1828,7 +1925,8 @@ static void click(POINT p) {
             break;
         }
         case H_SWITCH:
-            if (h.id == L"mirror") { g_mirror = !g_mirror; reg_put(L"Mirror", g_mirror); }
+            if (switch_x(h.id)) {}
+            else if (h.id == L"mirror") { g_mirror = !g_mirror; reg_put(L"Mirror", g_mirror); }
             else if (h.id == L"updatedaily") {
                 g_update_daily = !g_update_daily;
                 reg_put(L"UpdateDaily", g_update_daily);
@@ -1851,7 +1949,7 @@ static void click(POINT p) {
 }
 
 /* kiyostudio:// links, as on the Mac: open, mirror/on|off|toggle, profile/<name>, nudge, straight.
-   camera/off and blur need the virtual camera (Phase 2) and are not offered on Windows yet. */
+   camera/off|on|toggle (privacy). blur needs a segmentation model, which is not admitted (docs/PARITY.md). */
 static void open_link(std::wstring u) {
     const std::wstring pre = L"kiyostudio://";
     if (_wcsnicmp(u.c_str(), pre.c_str(), pre.size())) return;
@@ -1862,6 +1960,7 @@ static void open_link(std::wstring u) {
     if (a == L"open" || a.empty()) window_show();
     else if (a == L"mirror") { g_mirror = b == L"on" ? true : b == L"off" ? false : !g_mirror; reg_put(L"Mirror", g_mirror); }
     else if (a == L"nudge") nudge();
+    else if (a == L"camera") enqueue(L"privacy " + std::wstring(b == L"off" ? L"on" : b == L"on" ? L"off" : L"toggle") + L" --via link");
     else if (a == L"straight") button(L"straight");
     else if (a == L"profile" && !b.empty()) {
         if (GetFileAttributesW(profile_file(b).c_str()) == INVALID_FILE_ATTRIBUTES) { set_msg(L"No profile named " + b + L".", true); return; }
@@ -1905,6 +2004,7 @@ static LRESULT CALLBACK wndproc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
             AppendMenuW(mn, MF_STRING | (g_mirror ? MF_CHECKED : 0), 3, L"Mirror preview");
             AppendMenuW(mn, MF_STRING | (fx_changed() || g_light || g_overlay ? 0 : MF_GRAYED), 4, L"No effects");
             AppendMenuW(mn, MF_STRING, 6, L"Nudge");
+            AppendMenuW(mn, MF_STRING | (g_privacy ? MF_CHECKED : 0), 7, L"Camera off (Ctrl+Alt+K)");
             bool cam = !g_ctl.empty() && !g_paused;
             AppendMenuW(mn, MF_STRING | (cam ? 0 : MF_GRAYED), 5, L"Straight lens (197)");
             HMENU zm = CreatePopupMenu();
@@ -1931,6 +2031,7 @@ static LRESULT CALLBACK wndproc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
             else if (c == 4) button(L"fx:reset");
             else if (c == 5) button(L"straight");
             else if (c == 6) nudge();
+            else if (c == 7) enqueue(L"privacy toggle --via tray");
             else if (c >= 10 && c <= 13) button(L"zoom:" + std::to_wstring(zs[c - 10]));
             InvalidateRect(w, NULL, FALSE);
         }
@@ -2031,7 +2132,14 @@ static LRESULT CALLBACK wndproc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
         InvalidateRect(w, NULL, FALSE);
         return 0;
     }
+    case WM_HOTKEY:
+        if (wp == 1) enqueue(L"privacy toggle --via hotkey");
+        return 0;
+    case WM_APP_X:
+        x_msg(wp, lp);
+        return 0;
     case WM_TIMER:
+        if (wp == TIMER_X) { x_tick(); return 0; }
         if (wp == TIMER_DEBOUNCE) { KillTimer(w, TIMER_DEBOUNCE); flush_pending(); }
         if (wp == TIMER_SHAKE) {
             if (GetTickCount64() >= g_shake_until) KillTimer(w, TIMER_SHAKE);
@@ -2085,6 +2193,7 @@ static LRESULT CALLBACK wndproc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
         tray_apply(false);
         g_quit = true;
         g_jcv.notify_all();
+        x_quit();
         preview_stop();
         PostQuitMessage(0);
         return 0;
@@ -2152,6 +2261,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmd, int show) {
     g_update_daily = reg_get(L"UpdateDaily", 1) != 0;
     link_register(path);
     fx_load();
+    x_load();
     DWORD cam = reg_get(L"Camera", 0xFFFFFFFF);
     g_pick = cam == 0xFFFFFFFF ? -1 : (int)cam;
     scan_profiles();
@@ -2209,6 +2319,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmd, int show) {
     if (const wchar_t *lk = cmd ? wcsstr(cmd, L"kiyostudio://") : NULL) open_link(lk);
     if (!g_terms_open) set_msg(L"Reading the camera\x2026");
     else set_msg(L"Read and accept the terms to start.");
+    x_start();
 
     MSG msg;
     while (GetMessageW(&msg, NULL, 0, 0)) {

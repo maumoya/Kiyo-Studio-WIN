@@ -78,6 +78,7 @@ virtual camera with effects.
 
 | Version | What you get |
 |---|---|
+| 0.6.0 / Studio 0.4.0 | **Every portable Mac feature (48 of 48)**: `razer`, `guard`, `privacy`, `allow`, `verify`; Studio gets TEST, COMPARE, DEVICE, a USB 2 warning, zoom spots, .cube LUTs, follow me and a face-aimed studio light, COACH, camera off (Ctrl+Alt+K), Guard, camera access and a tab layout editor. All effects on now run at 29 fps at 1080p (was 8-9). The ML effects that need a model are listed in [PARITY](docs/PARITY.md#ml-effects-that-are-not-on-windows-and-why) |
 | 0.5.0 / Studio 0.2.0 | **Closer to the Mac**: `kiyoctl info`, `models`, `fov`, `pantilt`, `zoom-preset`, `autoexpose`, `autowb`; Studio gets sharpen, lighting looks, frames, nudge, Fast/Best quality, a tray icon and menu, backups with RESTORE, a real update check and `kiyostudio://` links. Tested live on the MSI with a Razer Kiyo |
 | Studio 0.1.0 | **Kiyo Studio window** (`kiyo-studio.exe`): the Mac Studio window on Windows, with live preview, controls, presets, straight, autofocus, profiles and the terms screen. Terms version 2 covers it |
 | 0.4.1 | **Glare-aware autofocus**: `kiyo-sharp` leaves out blown-out spots (lamps, windows, a ring light's reflection) and the 2 pixels around them, so autofocus and `straight` lock on your subject, not the glare. On a drawn scene with glare, the old score peaked on the glare; the new one peaks on the subject, 55x above the glare stop (`test_sharp.exe`, in CI). Live on the MSI with the ring light on: 2 of 3 landings, the same as before (no regression) |
@@ -204,8 +205,9 @@ kiyoctl watch                      :: stay running; reload them whenever the cam
 kiyoctl -d 046d:085c show          :: pick another camera by vendor:product
 ```
 
-`kiyoctl show --json` prints the same data for scripts. Not on Windows yet: `info`, `models`, `pantilt`, `fov`,
-`zoom-preset`, `razer`, `guard`, `privacy`, `allow`, `verify` (they exit 2 and say so; see [docs/PARITY.md](docs/PARITY.md)).
+`kiyoctl show --json` prints the same data for scripts. Every Mac command runs on Windows too; see
+[docs/PARITY.md](docs/PARITY.md). `privacy` and `allow` need the opt-in virtual camera, and `razer` needs a Kiyo Pro
+or Pro Ultra.
 
 ### Keep settings after a replug
 
@@ -287,7 +289,8 @@ software cannot switch it): with its glare, autofocus passed 1 of 2; after `pres
 ## What it cannot do
 
 - **Virtual camera before Windows 11:** it needs build 22000 or newer. On Windows 10, pick the Kiyo itself in calls.
-- **Guard, kill switch, allow-list, Razer extension-unit settings, pan/tilt:** Mac only for now ([parity](docs/PARITY.md)).
+- **Background blur, scenes, eye contact, masks, gestures, try-on, analysis, CHECK:** Windows has no built-in API
+  for these and each needs a model that has not been admitted yet ([why](docs/PARITY.md#ml-effects-that-are-not-on-windows-and-why)).
 - **The ring light:** brightness is the physical dial on the camera; there is no USB control for it.
 - **Firmware:** kiyoctl never reads or writes firmware.
 
