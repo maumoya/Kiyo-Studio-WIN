@@ -43,6 +43,7 @@ static void fx_refresh() {
    pass's ms to %TEMP%\kiyo-perf.txt (numbers only, never pictures). Off by default. */
 static const bool g_perf = _wgetenv(L"KIYO_PERF") != nullptr;
 static std::atomic<int> g_perf_ml_us{0};
+static std::atomic<int> g_perf_masks{0}; /* KIYO_PERF: new blur masks since the last note */
 static double perf_ms(LARGE_INTEGER a, LARGE_INTEGER b) {
     LARGE_INTEGER f;
     QueryPerformanceFrequency(&f);
@@ -61,13 +62,15 @@ static void perf_note(double fx_ms) {
     std::wstring path = std::wstring(tmp ? tmp : L".") + L"\\kiyo-perf.txt";
     FILE *fp = _wfopen(path.c_str(), L"a");
     if (fp) {
-        fprintf(fp, "fps=%.1f fx_ms=%.2f ml_ms=%.1f fx_on=%d ml_on=%d %dx%d\n", g_fps, sum / n,
-                g_perf_ml_us / 1000.0, (int)g_fx_on, (int)g_fx_ml, g_fw, g_fh);
+        fprintf(fp, "fps=%.1f fx_ms=%.2f ml_ms=%.1f mask_hz=%.1f rd=%.2f lk=%.2f cp=%.2f vc=%.2f fx_on=%d ml_on=%d %dx%d\n", g_fps,
+                sum / n, g_perf_ml_us / 1000.0, g_perf_masks.exchange(0) * 1000.0 / (double)(now - t0), g_perf_rd / n, g_perf_lk / n, g_perf_cp / n, g_perf_vc / n,
+                (int)g_fx_on, (int)g_fx_ml, g_fw, g_fh);
         fclose(fp);
     }
     sum = 0;
     n = 0;
     t0 = now;
+    g_perf_rd = g_perf_lk = g_perf_cp = g_perf_vc = 0;
 }
 static void fx_post() {
     LARGE_INTEGER a = {}, b = {};
@@ -108,7 +111,7 @@ static void fx_ml_pass(const std::vector<BYTE> &buf, int w, int h) {
         int n = mp_hands(buf.data(), w, h, ml.hands, 2);
         if (n > 0) { ml.nhands = n; ml.at_hands = now; }
     }
-    if (s.needMask() && mp_mask(buf.data(), w, h, ml.mask) > 0) ml.at_mask = now;
+    if (s.needMask() && mp_mask(buf.data(), w, h, ml.mask) > 0) { ml.at_mask = now; g_perf_masks++; }
     fxe_ml(g_fxe, s, ml);
     QueryPerformanceCounter(&pb);
     g_perf_ml_us = (int)(perf_ms(pa, pb) * 1000.0);

@@ -12,6 +12,7 @@ static std::vector<BYTE> g_mlbuf;    /* a full-frame copy for the ML thread, at 
 static int g_mlw, g_mlh;
 static ULONGLONG g_ml_at;
 static bool g_ml_new;
+static std::condition_variable g_mlcv; /* wakes the ML thread as soon as a frame copy lands */
 static std::vector<ULONGLONG> g_ticks; /* frame arrival times while TEST runs */
 static bool g_ticking;
 
@@ -147,7 +148,7 @@ static void cap_post_copy() {
     bool fxml = g_fx_ml, need_ml = fol || g_light == 6 || g_coach_on || fxml;
     std::lock_guard<std::mutex> l(g_mlmx);
     if (g_ticking) g_ticks.push_back(now);
-    if (need_ml && now - g_ml_at >= (fxml ? 66u : 200u)) { /* gestures need about 15 looks a second */
+    if (need_ml && now - g_ml_at >= (fxml ? 30u : 200u)) { /* effects: every frame, so the blur edge keeps up with movement */
         int s = (w + 1279) / 1280, mw = w / s, mh = h / s;
         g_mlbuf.resize((size_t)mw * mh * 4);
         for (int y = 0; y < mh; y++) {
@@ -159,6 +160,7 @@ static void cap_post_copy() {
         g_mlh = mh;
         g_ml_at = now;
         g_ml_new = true;
+        g_mlcv.notify_one();
     }
     double tx = 0.5, ty = 0.5, tz = 1.0;
     if (fol && now - g_face_at < 1000) { tx = g_face_n[0] + g_face_n[2] / 2; ty = g_face_n[1] + g_face_n[3] / 2; tz = 1.4; }

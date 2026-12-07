@@ -102,11 +102,21 @@ a frame at 1080p, from Studio's opt-in perf log (`KIYO_PERF=1`), 2026-12-06:
 | All on: aurora, eye contact, crown, every gesture, skin metrics | 4-20 | 9-11 (a person in view) | about 18 and about 18 |
 | Crown, follow me, every gesture (the README shot) | n/a | 0-11 | 20-31 |
 
-The pool made the engine faster, but the camera fps did not go up. With effects on the frame rate is held back by
-something other than the engine's drawing; the model pass (below) is the likely cause, and that is a follow-up.
+The pool made the engine faster, but the camera fps did not go up. A timing log on the capture thread found the cause:
+it waited about 27 ms a frame for the frame lock, because the preview paint scaled the 1080p frame while holding it.
+The paint now copies the frame (about 1 ms) and draws outside the lock, and the wait went to 0 ms:
+
+| Setting | Camera fps in daylight, before | After the lock fix | Blur mask updates a second, before / after |
+|---|---|---|---|
+| Effects off | 30 | 30 | n/a |
+| Background blur | about 22 | 30 | 11 / 28 |
+| All on | about 18 | 28-30 | n/a |
+
+The blur edge lagged behind movement because the mask came only 11 times a second (a 50 ms sleep plus a 66 ms gate).
+The model thread now wakes on each new frame, so the mask comes 28 times a second.
 The earlier 15 fps numbers were a dark room at dawn, where the camera itself sends 15 fps.
 
-Model pass: 12 ms for the mask alone, 40-65 ms for face, hands and mask together (about 20 updates a second).
+Model pass: 12 ms for the mask alone, 40-65 ms for face, hands and mask together (about 20 updates a second before the fix; 25-33 ms with all on after, so every frame).
 
 ## How the controls map
 

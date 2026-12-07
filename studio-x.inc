@@ -571,9 +571,12 @@ static void ml_loop() {
     int w = 0, h = 0;
     ULONGLONG last_face = 0, last_ocr = 0;
     while (!g_quit) {
-        Sleep(50);
+        {
+            std::unique_lock<std::mutex> ul(g_mlmx);
+            g_mlcv.wait_for(ul, std::chrono::milliseconds(50), [] { return g_ml_new || g_quit; });
+        }
         bool coach = g_coach_on, faces = g_follow || g_light == 6, fx = g_fx_ml;
-        if (!coach && !faces && !fx) continue;
+        if (!coach && !faces && !fx) { Sleep(50); continue; }
         {
             std::lock_guard<std::mutex> l(g_mlmx);
             if (!g_ml_new) continue;

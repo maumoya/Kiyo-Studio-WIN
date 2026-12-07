@@ -10,6 +10,9 @@
   the release zip now carries it and `tools/onnxfix.exe`. LOOK AGE is a follow-up.
 - Effects speed at 1080p, live on the MSI: a pool of worker threads replaces 9 thread starts a frame; engine time
   blur 12 to 7-8 ms, all on 4-20 to 6 ms. Opt-in perf log with `KIYO_PERF=1` (numbers only).
+- Effects fps in daylight: blur about 22 to 30 fps, all on about 18 to 28-30. The preview paint no longer holds the
+  frame lock while it scales 1080p (the capture thread waited 27 ms a frame). The blur mask follows movement: it now
+  updates 28 times a second (was 11), because the model thread wakes on each new frame.
 - Parity: 10 of 11 video effects (was 1 of 9 ML features). CI now runs `test_check --math` and builds `test_fx`.
 - Kiyo Studio 0.4.0: CAMERA > TEST (fps, dropped, format, bitrate, noise, score), COMPARE (5 s per camera) and
   DEVICE (firmware, USB, driver), USB 2 warning, zoom spots 1-5, .cube LUTs, follow me and a face-aimed studio light

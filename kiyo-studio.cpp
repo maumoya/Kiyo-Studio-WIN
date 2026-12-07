@@ -28,6 +28,7 @@
 #include <wchar.h>
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <deque>
 #include <mutex>
@@ -145,6 +146,8 @@ static bool usb_match(const wchar_t *link, const std::wstring &usb) {
 static void cap_post_copy();
 static void fx_post();
 static void vcam_feed();
+static double g_perf_rd = 0, g_perf_cp = 0, g_perf_vc = 0, g_perf_lk = 0; /* KIYO_PERF: ms sums on the capture thread */
+static ULONGLONG perf_now_us() { LARGE_INTEGER c, f; QueryPerformanceCounter(&c); QueryPerformanceFrequency(&f); return (ULONGLONG)(c.QuadPart * 1000000.0 / f.QuadPart); }
 static bool g_yuy2 = false; /* true once capture fell back from MJPEG to YUY2 */
 /* Picks the biggest YUY2 native type (up to 1080p, or 720p in Fast mode). */
 static HRESULT cap_try_yuy2(IMFSourceReader *rd, bool fast) {
@@ -252,7 +255,10 @@ static void capture_loop(std::wstring usb) {
     while (err.empty() && g_cap_run) {
         DWORD flags = 0;
         IMFSample *s = NULL;
-        if (FAILED(rd->ReadSample((DWORD)MF_SOURCE_READER_FIRST_VIDEO_STREAM, 0, NULL, &flags, NULL, &s))) {
+        ULONGLONG pt0 = perf_now_us();
+        HRESULT hrs = rd->ReadSample((DWORD)MF_SOURCE_READER_FIRST_VIDEO_STREAM, 0, NULL, &flags, NULL, &s);
+        g_perf_rd += (perf_now_us() - pt0) / 1000.0;
+        if (FAILED(hrs)) {
             /* the MJPEG stream broke before any frame: switch to YUY2 once instead of giving up */
             if (!g_yuy2 && !got && SUCCEEDED(cap_try_yuy2(rd, g_fast))) {
                 IMFMediaType *o2 = NULL;
@@ -283,12 +289,16 @@ static void capture_loop(std::wstring usb) {
             bool locked2d = SUCCEEDED(b->QueryInterface(IID_PPV_ARGS(&b2))) && SUCCEEDED(b2->Lock2D(&p, &pitch));
             if (!locked2d && SUCCEEDED(b->Lock(&p, NULL, &len))) pitch = (LONG)w * 4;
             if (p) {
+                ULONGLONG pl = perf_now_us();
                 std::lock_guard<std::mutex> l(g_fmx);
+                ULONGLONG pc = perf_now_us();
+                g_perf_lk += (pc - pl) / 1000.0;
                 g_frame.resize((size_t)w * h * 4);
                 for (UINT32 y = 0; y < h; y++) memcpy(&g_frame[(size_t)y * w * 4], p + (LONG_PTR)y * pitch, (size_t)w * 4);
                 g_fw = (int)w;
                 g_fh = (int)h;
                 cap_post_copy();
+                g_perf_cp += (perf_now_us() - pc) / 1000.0;
                 fx_post();
             }
             if (locked2d) b2->Unlock2D(); else if (p) b->Unlock();
@@ -296,7 +306,9 @@ static void capture_loop(std::wstring usb) {
             b->Release();
         }
         s->Release();
+        ULONGLONG pv = perf_now_us();
         vcam_feed();
+        g_perf_vc += (perf_now_us() - pv) / 1000.0;
         frames++;
         ULONGLONG now = GetTickCount64();
         if (now - t0 >= 1000) {
@@ -341,6 +353,7 @@ static thread_local std::vector<int> g_luma; /* the preview and the virtual came
 static ULONGLONG g_shake_until = 0; /* NUDGE: the picture shakes until this tick */
 static int g_light = 0, g_overlay = 0;
 static std::vector<BYTE> g_fxbuf;
+static std::vector<BYTE> g_pvbuf; /* paint thread's own copy of the frame */
 
 /* changed from the defaults (RESET PICTURE and the PICTURE chip) */
 static bool fx_changed() {
@@ -1486,13 +1499,19 @@ static void paint_preview(HDC d, RECT pr) {
     int fw, fh;
     double fps;
     std::wstring err;
+    bool pv_draw = false;
     {
         std::lock_guard<std::mutex> l(g_fmx);
         fw = g_fw;
         fh = g_fh;
         fps = g_fps;
         err = g_cap_err;
-        if (fw && fh && !g_paused) {
+        /* copy the frame and let go: drawing 1080p with HALFTONE under g_fmx stalled the capture thread ~27 ms a frame */
+        pv_draw = fw && fh && !g_paused && g_frame.size() >= (size_t)fw * fh * 4;
+        if (pv_draw) g_pvbuf.assign(g_frame.begin(), g_frame.begin() + (size_t)fw * fh * 4);
+    }
+    {
+        if (pv_draw) {
             BITMAPINFO bi = {};
             bi.bmiHeader.biSize = sizeof bi.bmiHeader;
             bi.bmiHeader.biWidth = fw;
@@ -1506,10 +1525,10 @@ static void paint_preview(HDC d, RECT pr) {
             int dx = pic.left + (w - dw) / 2, dy = pic.top + (h - dh) / 2;
             SetStretchBltMode(d, HALFTONE);
             SetBrushOrgEx(d, 0, 0, NULL);
-            const BYTE *px = g_frame.data();
+            const BYTE *px = g_pvbuf.data();
             if (fx_active()) {
-                g_fxbuf.resize(g_frame.size());
-                fx_apply(g_frame.data(), g_fxbuf.data(), fw, fh);
+                g_fxbuf.resize(g_pvbuf.size());
+                fx_apply(g_pvbuf.data(), g_fxbuf.data(), fw, fh);
                 px = g_fxbuf.data();
             }
             int sx = dx, sy = dy, sw = dw, sh = dh, clip = SaveDC(d);
