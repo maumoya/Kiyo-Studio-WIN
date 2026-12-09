@@ -21,6 +21,9 @@ jobs:
       - name: glare test (sharpness scores on a drawn scene)
         shell: pwsh
         run: ./test_sharp.exe; if ($LASTEXITCODE -ne 0) { throw "test_sharp failed" }
+      - name: GAMER (lower, journal, restore, never list; real child processes, no admin)
+        shell: pwsh
+        run: ./test_gamer.exe; if ($LASTEXITCODE -ne 0) { throw "test_gamer failed" }
       - name: effects and CHECK math (pulse, texture; no camera or model needed)
         shell: pwsh
         run: ./test_check.exe --math; if ($LASTEXITCODE -ne 0) { throw "test_check --math failed" }
@@ -39,6 +42,9 @@ jobs:
           ./kiyoctl.exe razer 2>$null; if ($LASTEXITCODE -ne 1) { throw "razer without a camera should exit 1, got $LASTEXITCODE" }
           ./kiyoctl.exe pantilt 2>$null; if ($LASTEXITCODE -ne 1) { throw "pantilt without a camera should exit 1, got $LASTEXITCODE" }
           ./kiyoctl.exe models; if ($LASTEXITCODE -ne 0) { throw "models should exit 0" }
+          $g = ./kiyoctl.exe gamer status | Out-String
+          if ($LASTEXITCODE -ne 0 -or $g -notmatch 'GAMER') { throw "gamer status failed: $g" }
+          ./kiyoctl.exe gamer bogus 2>$null; if ($LASTEXITCODE -ne 2) { throw "gamer bogus should exit 2" }
           ./kiyo-sharp.exe --grid 1 --roi 2,0,1,1 2>$null; if ($LASTEXITCODE -ne 2) { throw "bad --roi should exit 2" }
           exit 0
       - name: Kiyo Studio window app (version and built-in terms)
@@ -47,5 +53,5 @@ jobs:
           $p = Start-Process ./kiyo-studio.exe -ArgumentList '--version' -PassThru -Wait
           if ($p.ExitCode -ne 0) { throw "kiyo-studio --version exit $($p.ExitCode)" }
           $v = Get-Content kiyo-studio.version -Raw
-          if ($v -notmatch '^0\.6\.2 terms 2') { throw "unexpected version line: $v" }
+          if ($v -notmatch '^0\.6\.3 terms 2') { throw "unexpected version line: $v" }
           Write-Output $v

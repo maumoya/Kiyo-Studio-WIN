@@ -15,6 +15,7 @@ cl %FLAGS% kiyoctl.cpp kiyoctl.res /Fe:kiyoctl.exe || exit /b 1
 rc /nologo /fo kiyo-sharp.res kiyo-sharp.rc || exit /b 1
 cl %FLAGS% kiyo-sharp.cpp kiyo-sharp.res /Fe:kiyo-sharp.exe || exit /b 1
 cl %FLAGS% test_sharp.cpp /Fe:test_sharp.exe || exit /b 1
+cl %FLAGS% test_gamer.cpp /Fe:test_gamer.exe || exit /b 1
 rc /nologo /fo kiyo-studio.res kiyo-studio.rc || exit /b 1
 cl %FLAGS% /std:c++20 /permissive- /DUNICODE /D_UNICODE /c kiyo-ml.cpp kiyo-dev.cpp kiyo-mp.cpp fx-core.cpp fx-engine.cpp fx-looks.cpp check-signals.cpp check-ui.cpp || exit /b 1
 cl %FLAGS% /DUNICODE /D_UNICODE kiyo-studio.cpp kiyo-ml.obj kiyo-dev.obj kiyo-mp.obj fx-core.obj fx-engine.obj fx-looks.obj check-signals.obj check-ui.obj kiyo-studio.res /Fe:kiyo-studio.exe /link /SUBSYSTEM:WINDOWS windowsapp.lib setupapi.lib cfgmgr32.lib comdlg32.lib sapi.lib ole32.lib bcrypt.lib gdiplus.lib windowscodecs.lib d2d1.lib dwrite.lib || exit /b 1
@@ -26,7 +27,7 @@ rc /nologo /fo kiyo-vcam.res kiyo-vcam.rc || exit /b 1
 cl %FLAGS% /DUNICODE /D_UNICODE /LD kiyo-vcam.cpp kiyo-vcam.res /Fe:kiyo-vcam.dll /link /DEF:kiyo-vcam.def || exit /b 1
 cl %FLAGS% test_vcam.cpp /Fe:test_vcam.exe || exit /b 1
 del /q *.obj *.res *.exp *.lib 2>nul
-echo built kiyoctl.exe, kiyo-sharp.exe, test_sharp.exe, kiyo-studio.exe, test_mp.exe, test_fx.exe, test_check.exe, tools\onnxfix.exe, kiyo-vcam.dll and test_vcam.exe
+echo built kiyoctl.exe, kiyo-sharp.exe, test_sharp.exe, test_gamer.exe, kiyo-studio.exe, test_mp.exe, test_fx.exe, test_check.exe, tools\onnxfix.exe, kiyo-vcam.dll and test_vcam.exe
 exit /b 0
 :novs
 echo build: no Visual Studio C++ build tools found

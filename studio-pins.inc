@@ -12,6 +12,7 @@ static const PinDef PIN_DEFS[] = {
     {L"straight", L"STRAIGHT LENS", PIN_ACTION}, {L"fx:reset", L"NO EFFECTS", PIN_ACTION},
     {L"fx:detect", L"DETECTION", PIN_SWITCH},   {L"fx:metrics", L"SKIN METRICS", PIN_SWITCH},
     {L"coach", L"SCREEN COACH", PIN_SWITCH},    {L"coachvoice", L"TALK", PIN_SWITCH},
+    {L"gamer", L"GAMER", PIN_SWITCH},
 };
 /* gestures (fxg:<key>) and background tiles (bg:<key>) are pinnable too; their names come from the effect tables */
 static const size_t PIN_CAP = 10;
@@ -99,6 +100,7 @@ static bool pin_on(const std::wstring &id) {
     if (id == L"follow") return g_follow;
     if (id == L"privacy") return g_privacy;
     if (id == L"guard") return g_guard_on;
+    if (id == L"gamer") return g_gm_on;
     if (id == L"coach") return g_coach_on;
     if (id == L"coachvoice") return g_coach_voice;
     if (id == L"fx:detect") { std::lock_guard<std::mutex> l(g_fxsmx); return g_fx_detect; }
