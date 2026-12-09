@@ -1,10 +1,11 @@
 // kiyo-sharp resources: the app icon and the version info Task Manager shows.
 #include <winver.h>
+#include "version.h"
 1 ICON "assets\\kiyo.ico"
 
 VS_VERSION_INFO VERSIONINFO
-FILEVERSION 0,5,0,0
-PRODUCTVERSION 0,5,0,0
+FILEVERSION STUDIO_VER_MAJOR,STUDIO_VER_MINOR,STUDIO_VER_PATCH,0
+PRODUCTVERSION STUDIO_VER_MAJOR,STUDIO_VER_MINOR,STUDIO_VER_PATCH,0
 FILEOS VOS_NT_WINDOWS32
 FILETYPE VFT_APP
 BEGIN
@@ -14,12 +15,12 @@ BEGIN
     BEGIN
       VALUE "CompanyName", "Mauricio Alonso Moya Tapia"
       VALUE "FileDescription", "Kiyo sharpness check (kiyo-sharp)"
-      VALUE "FileVersion", "0.5.0"
+      VALUE "FileVersion", STUDIO_VER_STR
       VALUE "InternalName", "kiyo-sharp"
       VALUE "LegalCopyright", "Copyright (c) Mauricio Alonso Moya Tapia. Unofficial; not affiliated with Razer Inc."
       VALUE "OriginalFilename", "kiyo-sharp.exe"
       VALUE "ProductName", "Kiyo Studio for Windows"
-      VALUE "ProductVersion", "0.5.0"
+      VALUE "ProductVersion", STUDIO_VER_STR
     END
   END
   BLOCK "VarFileInfo"

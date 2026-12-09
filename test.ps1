@@ -9,6 +9,7 @@ function ok($name, $got, $want) {
 }
 $G = Join-Path $PSScriptRoot 'test_gamer.exe'   # GAMER needs no camera: run it first
 if (Test-Path $G) { & $G; ok 'test_gamer' $LASTEXITCODE 0 }
+& (Join-Path $PSScriptRoot 'tools\check-version.ps1') > $null; ok 'version resources match version.h' $LASTEXITCODE 0
 & $K list *> $null
 if ($LASTEXITCODE -ne 0) { 'no camera plugged in, nothing to test'; exit 1 }
 & $K save $T > $null

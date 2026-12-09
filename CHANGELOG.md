@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Version resource fix: `kiyo-studio.exe` FileVersion / ProductVersion 0.5.0 → 0.6.3 (Explorer > Properties now matches
+  the app); `kiyoctl.exe` FileVersion 0.5.0 → 0.6.0 (matches `kiyoctl --version`); `kiyo-sharp.exe` and `kiyo-vcam.dll`
+  ProductVersion 0.5.0 → 0.6.3. New `version.h` is the single source for the four `.rc` files, `APP_VERSION` and
+  kiyoctl's `VERSION` (places a version is typed: 16 in 6 files → 1 file). New `tools/check-version.ps1`, run in CI and `test.ps1`,
+  compares each built file's resource and `--version` output with `version.h` (files checked: 0 → 4).
+  `BUNDLE_VERSION` (the release tag the update check compares against) is unchanged.
+
 - Kiyo Studio 0.6.3: GAMER, built from `docs/GAMER-PLAN.md`. New `gamer.h` (never list, keep list, journal,
   BELOW_NORMAL + EcoQoS, exact restore), `studio-gamer.inc` (header chip with hover list, APP > Gamer card, pin,
   Ctrl+Alt+G, foreground hook only while on, full screen or My games detection, restore on quit, sign-out and crash),
