@@ -12,6 +12,7 @@
   matches and its priority is still BELOW_NORMAL (a PID reused by Windows, or a change you made, is left alone).
   The FPS keep-or-cut run (+3%) is still to be measured on a real game.
 
+- Web page (`docs/index.html`): "What the app does" shows the same two real screenshots on the Mac and Windows pages (`studio-win-fx.jpg`, `kiyo-studio-skin-metrics.jpg`); drawn or blurred pictures 3 → 0 on the Mac page, 2 → 0 on the Windows page; the old page copies left `docs/img` (the README copies in `assets/` stay). Score card rows are the same on both pages (focus move, 15 camera controls, 0 drivers or admin rights kiyoctl needs) with a note: Mac suite (`make test`) 10 checks, Windows suite (`test.ps1`) 9 checks. Measured numbers changed: 0. App code changed: 0 lines.
 - Web page (`docs/index.html`): HD logo and an All features link in the top menu, a green "Want your own driver? Reach out" line, Mac and Windows pages now have the same sections (in real life, app, kiyoctl, FAQ; sections each page was missing: 2 → 0), one versions line format on both, search keywords and a Razer easter egg (Konami code). App code changed: 0 lines.
 - Plan: GAMER setting (`docs/GAMER-PLAN.md`), plan only, no app code. Covers how a running game is detected, what gets
   lowered (`SetPriorityClass` BELOW_NORMAL + EcoQoS), the never list (system, security, Kiyo), safety (easy off,
