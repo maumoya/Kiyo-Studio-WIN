@@ -54,7 +54,7 @@
 #pragma comment(lib, "winmm.lib")
 #pragma comment(lib, "winhttp.lib")
 
-#define APP_VERSION L"0.6.1"
+#define APP_VERSION L"0.6.2"
 #define IDR_TERMS 101
 #define WM_APP_FRAME (WM_APP + 1)
 #define WM_APP_LINE (WM_APP + 2)
@@ -1059,7 +1059,6 @@ static void tab_bar(HDC d, RECT r, const std::vector<std::wstring> &tabs, const 
     }
 }
 
-static bool kiyo_driven() { return g_usb == L"1532:0e03" || g_usb == L"1532:0e05" || g_usb == L"1532:0e08"; }
 
 static void tab_razer(Flow &f) {
     if (g_ctl.empty()) {
@@ -1336,6 +1335,7 @@ static void switch_row(Flow &in, const wchar_t *label, const wchar_t *sub, bool 
 
 static void installed_card(Flow &f);
 static int pins_row(HDC d, int x, int y, int right, bool arrange_button);
+static std::vector<std::wstring> &pins();
 
 static void tab_app(Flow &f) {
     section(f, L"Use in calls");
@@ -1506,7 +1506,7 @@ static void paint_preview(HDC d, RECT pr) {
     for (int x = pr.left; x < pr.right; x += S(28)) line(d, x, pr.top, x, pr.bottom, C_GRID);
     for (int y = pr.top; y < pr.bottom; y += S(28)) line(d, pr.left, y, pr.right, y, C_GRID);
     int pad = S(18);
-    int aw = pr.right - pr.left - 2 * pad, ah = pr.bottom - pr.top - 2 * pad - S(84);
+    int aw = pr.right - pr.left - 2 * pad, ah = pr.bottom - pr.top - 2 * pad; /* pins and chips sit on the video now: no 84 px strip under it */
     int w = aw, h = aw * 9 / 16;
     if (h > ah) { h = ah; w = ah * 16 / 9; }
     RECT pic = {pr.left + (pr.right - pr.left - w) / 2, pr.top + pad, 0, 0};
@@ -1565,24 +1565,57 @@ static void paint_preview(HDC d, RECT pr) {
     }
     angular(d, pic, CLR_INVALID, C_BORDER);
     bool live = fw && fh && !g_paused;
-    RECT hud = {pic.left + S(12), pic.top + S(10), pic.right - S(12), pic.top + S(28)};
-    std::wstring left = g_paused ? L"PREVIEW PAUSED" : live ? L"\x25CF LIVE" : L"\x25CB " + (err.empty() ? std::wstring(L"STARTING") : err);
-    COLORREF lc = g_paused ? C_GLOW : live ? C_NEON : C_DANGER;
-    int lw = text_w(d, left, f_monob) + S(14);
-    RECT tag = {hud.left, hud.top, hud.left + lw, hud.bottom};
-    angular(d, tag, hex(0x0B0F0C), lc, 1, 4);
-    text(d, left, tag, f_monob, lc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    /* badges sit on the video, as the Mac: red LIVE pill and camera name top-left, plates top-right,
+       pins across the top, the effects that are on along the bottom edge */
+    RECT hud = {pic.left + S(10), pic.top + S(10), pic.right - S(10), pic.top + S(34)};
+    auto plate = [&](int x, const std::wstring &s, COLORREF tc, COLORREF bg, COLORREF bd) {
+        RECT r = {x, hud.top, x + text_w(d, s, f_monob) + S(18), hud.bottom};
+        angular(d, r, bg, bd, 1, 5);
+        text(d, s, r, f_monob, tc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        return r;
+    };
+    int hx = hud.left;
+    if (live) hx = plate(hx, L"\x25CF LIVE", hex(0xFFFFFF), C_DANGER, C_DANGER).right + S(8);
+    else {
+        std::wstring st = g_paused ? L"PREVIEW PAUSED" : L"\x25CB " + (err.empty() ? std::wstring(L"STARTING") : err);
+        hx = plate(hx, st, g_paused ? C_GLOW : C_DANGER, hex(0x0B0F0C), g_paused ? C_GLOW : C_DANGER).right + S(8);
+    }
     std::wstring name = g_camname.empty() ? L"NO SIGNAL" : g_camname;
-    /* dark plates keep the HUD readable on a bright picture */
-    RECT nplate = {tag.right + S(6), hud.top, tag.right + S(14) + text_w(d, name, f_mono), hud.bottom};
-    fill(d, nplate, hex(0x0B0F0C));
-    text(d, name, {nplate.left + S(4), hud.top, nplate.right, hud.bottom}, f_mono, C_TEXT);
-    if (live) {
+    for (auto &ch : name) ch = (wchar_t)towupper(ch);
+    hx = plate(hx, name, C_TEXT, hex(0x0B0F0C), C_BORDER).right + S(8);
+    {
+        std::vector<std::pair<std::wstring, COLORREF>> right;
         wchar_t b[64];
-        swprintf(b, 64, L"%d\x00D7%d \x00B7 %.0f FPS", fw, fh, fps);
-        RECT rplate = {hud.right - text_w(d, b, f_mono) - S(8), hud.top, hud.right + S(4), hud.bottom};
-        fill(d, rplate, hex(0x0B0F0C));
-        text(d, b, hud, f_mono, C_TEXT, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+        if (live) {
+            swprintf(b, 64, L"%d\x00D7%d", fw, fh);
+            right.push_back({b, C_TEXT});
+            swprintf(b, 64, L"%.0f FPS", fps);
+            right.push_back({b, C_TEXT});
+        }
+        int faces = 0;
+        bool fresh = false;
+        {
+            std::lock_guard<std::mutex> l(g_mlmx);
+            faces = g_face_count;
+            fresh = GetTickCount64() - g_face_at < 1000;
+        }
+        if (live && (g_follow || g_light == 6)) right.push_back({std::to_wstring(fresh ? faces : 0) + (fresh && faces == 1 ? L" FACE" : L" FACES"), C_TEXT});
+        if (live && g_fxe) {
+            FxStatus st = fxe_status(g_fxe);
+            if (!st.gesture.empty() && st.gesture != "none") {
+                std::wstring g = L"GESTURE: " + widen(st.gesture);
+                for (auto &ch : g) ch = (wchar_t)towupper(ch);
+                right.push_back({g, C_GLOW});
+            }
+        }
+        int rx = hud.right; /* right to left, so they read res, FPS, faces, gesture as on the Mac */
+        for (auto i = right.rbegin(); i != right.rend(); ++i) {
+            auto &it = *i;
+            int bw = text_w(d, it.first, f_monob) + S(18);
+            if (rx - bw < hx) break;
+            plate(rx - bw, it.first, it.second, it.second == C_GLOW ? hex(0x14240F) : hex(0x0B0F0C), it.second == C_GLOW ? C_GLOW : C_BORDER);
+            rx -= bw + S(6);
+        }
     }
     if (g_paused) {
         RECT mid = {pic.left, pic.top + h / 2 - S(30), pic.right, pic.top + h / 2 + S(30)};
@@ -1591,9 +1624,9 @@ static void paint_preview(HDC d, RECT pr) {
         text(d, L"Windows lets one app read the picture at a time; the preview comes back when kiyoctl is done.", sub, f_small, C_SECOND,
              DT_CENTER | DT_WORDBREAK);
     }
-    /* one row under the picture: the pin badge, then every pinned feature (the old quick switches are default pins) */
-    int y = pins_row(d, pic.left, pic.bottom + S(12), pic.right, true) + S(8);
-    /* the effects that are on, as chips; a click turns that one off (as the Mac's effect chips) */
+    /* the pin row across the top of the video (ARRANGE lives in the header now) */
+    if (!pins().empty()) pins_row(d, hud.left, hud.bottom + S(8), hud.right, false);
+    /* the effects that are on, as chips along the bottom edge; a click turns that one off (as the Mac's effect chips) */
     std::vector<std::pair<std::wstring, std::wstring>> chips;
     if (g_light) chips.push_back({std::wstring(L"LIGHT \x00B7 ") + LIGHTS[g_light], L"light:0"});
     if (g_overlay) chips.push_back({std::wstring(L"FRAME \x00B7 ") + FRAMES[g_overlay], L"frame:0"});
@@ -1601,12 +1634,12 @@ static void paint_preview(HDC d, RECT pr) {
     if (std::atomic_load(&g_lut)) chips.push_back({L"LUT", L"lut:off"});
     if (g_follow) chips.push_back({L"FOLLOW ME", L"follow"});
     fx_chips(chips);
-    int x = pic.left;
+    int x = pic.left + S(10), y = pic.bottom - S(10) - S(28);
     for (auto &c : chips) {
         std::wstring s = c.first + L"  \x2715";
         for (auto &ch : s) ch = (wchar_t)towupper(ch);
         int bw = text_w(d, s, f_monob) + S(22);
-        if (x + bw > pic.right) break;
+        if (x + bw > pic.right - S(10)) break;
         RECT r = {x, y, x + bw, y + S(28)};
         angular(d, r, hex(0x14240F), C_GLOW, 1, 6);
         text(d, s, r, f_monob, C_GLOW, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
@@ -1660,12 +1693,28 @@ static void paint(HDC d, RECT c) {
     draw_logo(d, S(28), top / 2, S(11));
     text(d, L"KIYO STUDIO", {S(48), 0, S(200), top}, f_title, C_TEXT);
     bool cam_ok = !g_ctl.empty();
-    std::wstring pill = cam_ok ? (kiyo_driven() ? L"RAZER KIYO CONNECTED" : L"CAMERA CONNECTED") : g_show_done ? L"NO KIYO FOUND" : L"LOOKING\x2026";
+    /* the Mac's header: the Kiyo Pro camera chip, then ARRANGE, INSTALL, REMOVE and UNINSTALL ALL (the version is on APP) */
+    static ULONGLONG vc_at;
+    static bool vc_on;
+    if (!vc_at || GetTickCount64() - vc_at > 2000) { vc_at = GetTickCount64(); vc_on = vcam_installed(); }
+    std::wstring pill = vc_on ? L"KIYO PRO CAMERA: ON" : L"KIYO PRO CAMERA: OFF";
     int pw = text_w(d, pill, f_monob) + S(26);
     RECT pr = {S(170), top / 2 - S(12), S(170) + pw, top / 2 + S(12)};
-    angular(d, pr, cam_ok ? hex(0x10220C) : hex(0x2A0E11), cam_ok ? C_NEON : C_DANGER, 1, 5);
-    text(d, pill, pr, f_monob, cam_ok ? C_NEON : C_DANGER, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-    text(d, L"WINDOWS \x00B7 v" APP_VERSION, {c.right - S(300), 0, c.right - S(16), top}, f_mono, C_SECOND, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+    angular(d, pr, vc_on ? hex(0x10220C) : hex(0x2A0E11), vc_on ? C_NEON : C_DANGER, 1, 5);
+    text(d, pill, pr, f_monob, vc_on ? C_NEON : C_DANGER, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    {
+        struct HB { const wchar_t *l, *id; COLORREF c; bool en; };
+        HB hb[] = {{g_pins_arrange ? L"DONE" : L"ARRANGE", L"pins:arrange", g_pins_arrange ? C_NEON : C_SECOND, true},
+                   {L"INSTALL", L"vcam:install", C_NEON, !vc_on},
+                   {L"REMOVE", L"vcam:uninstall", C_DANGER, vc_on},
+                   {L"UNINSTALL ALL", L"inst:all", C_DANGER, true}};
+        int bx = c.right - S(16);
+        for (int i = 3; i >= 0; i--) {
+            int bw = button_w(d, hb[i].l);
+            outline_button(d, {bx - bw, top / 2 - S(14), bx, top / 2 + S(14)}, hb[i].l, hb[i].c, hb[i].en, hb[i].id);
+            bx -= bw + S(8);
+        }
+    }
     /* preview */
     RECT pv = {0, top, c.right - side, c.bottom - foot};
     paint_preview(d, pv);

@@ -535,12 +535,27 @@ static void tab_coach(Flow &f) {
         outline_button(in.d, {in.x, in.y, in.x + w, in.y + S(26)}, l, C_NEON, !g_privacy, L"coach:go");
         outline_button(in.d, {in.x + w + S(8), in.y, in.x + w + S(8) + w2, in.y + S(26)}, L"REPEAT", C_SECOND, g_coach_step >= 0, L"coach:repeat");
         in.y += S(34);
-        switch_row(in, L"Say each step out loud", L"Windows' own voice (SAPI), on this PC.", g_coach_voice, L"coachvoice");
+        switch_row(in, L"Talk", L"Says each step out loud (Windows' own voice, on this PC).", g_coach_voice, L"coachvoice");
         para(in, L"Point the camera at the screen you are updating (a BIOS, a Mac, Windows Update, an installer). Coach reads it "
                  L"with Windows' in-box text recognition and says the next step. It never presses anything itself.", C_SECOND, f_small);
     });
-    if (!g_coach_on && g_coach_log.empty()) return;
     const CoachProc &P = PROCS[g_coach_proc];
+    /* the Mac's step checklist: done, current, still to do */
+    section(f, L"Steps", std::to_wstring(P.n));
+    card(f, [&P](Flow &in) {
+        for (int i = 0; i < P.n; i++) {
+            bool done = i < g_coach_step, cur = i == g_coach_step;
+            RECT r = {in.x, in.y, in.x + in.w, in.y + S(20)};
+            text(in.d, done ? L"\x2714" : cur ? L"\x25B6" : L"\x25CB", {r.left, r.top, r.left + S(18), r.bottom}, f_monob,
+                 done || cur ? C_NEON : C_SECOND, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+            int kw = cur ? text_w(in.d, P.steps[i].key, f_monob) + S(8) : 0;
+            text(in.d, std::to_wstring(i + 1) + L". " + P.steps[i].say, {r.left + S(24), r.top, r.right - kw, r.bottom}, cur ? f_uib : f_small,
+                 cur ? C_TEXT : C_SECOND, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+            if (cur) text(in.d, P.steps[i].key, {r.right - kw, r.top, r.right, r.bottom}, f_monob, hex(0xFFD60A), DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+            in.y += S(22);
+        }
+    });
+    if (!g_coach_on && g_coach_log.empty()) return;
     section(f, L"Now", g_coach_step >= 0 ? L"step " + std::to_wstring(g_coach_step + 1) + L" of " + std::to_wstring(P.n) : L"looking");
     card(f, [&P](Flow &in) {
         if (g_coach_ocr_rc < 0) { para(in, L"No text recognition language on this PC: add one in Settings > Time & language > Language.", C_DANGER, f_small); return; }

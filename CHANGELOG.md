@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Kiyo Studio 0.6.2: same look as Mac PR #54. Red LIVE pill; resolution, FPS, faces and GESTURE badges on the video;
+  pins across the top of the video, effect chips along its bottom edge; header KIYO PRO CAMERA: ON/OFF chip with
+  ARRANGE, INSTALL, REMOVE and UNINSTALL ALL (asks first); COACH step checklist (done, current, to do); voice switch
+  renamed Talk. At 2560x1334 the video box grows 1830x1028 to 1935x1086 (+11.7% area), the 84 px strip under the video
+  is gone, UNINSTALL ALL takes 1 click (was 2).
 - Kiyo Studio 0.6.1: pin any feature, as Mac PR #53. Right-click any switch (Mirror, Follow me, Eye contact,
   Detection, Skin metrics, the 8 gestures, Screen coach, Talk) or background tile > Pin to screen (Unpin from screen
   when pinned). Pinnable: 5 switches to 17 switches + 4 backgrounds (plus actions and tabs, as before). The
