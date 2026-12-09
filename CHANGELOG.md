@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Web page (`docs/index.html`): HD logo and an All features link in the top menu, a green "Want your own driver? Reach out" line, Mac and Windows pages now have the same sections (in real life, app, kiyoctl, FAQ; sections each page was missing: 2 → 0), one versions line format on both, search keywords and a Razer easter egg (Konami code). App code changed: 0 lines.
 - Plan: GAMER setting (`docs/GAMER-PLAN.md`), plan only, no app code. Covers how a running game is detected, what gets
   lowered (`SetPriorityClass` BELOW_NORMAL + EcoQoS), the never list (system, security, Kiyo), safety (easy off,
   restore on exit, crash journal replayed by KiyoctlWatch), the overhead budget (off: 0; game running: < 0.3% of one
