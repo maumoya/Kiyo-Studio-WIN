@@ -1198,7 +1198,15 @@ static void tab_presets(Flow &f) {
         outline_button(f.d, {f.x, f.y, f.x + w1, f.y + S(26)}, L"SCREEN", C_NEON, true, L"preset:screen");
         outline_button(f.d, {f.x + w1 + S(8), f.y, f.x + w1 + S(8) + w2, f.y + S(26)}, L"CAMERA DEFAULTS", C_SECOND, true, L"preset:default");
         f.y += S(34);
-        para(f, L"SCREEN: filming a monitor, short manual exposure, auto focus off.", C_SECOND, f_small);
+        para(f, L"SCREEN: filming a monitor, 1.5 ms manual exposure (no glow), auto focus off; uses your saved screen focus when there is one.", C_SECOND, f_small);
+    }
+    section(f, L"Screen Focus Memory");
+    {
+        int w1 = button_w(f.d, L"SAVE SCREEN FOCUS"), w2 = button_w(f.d, L"LOAD SCREEN FOCUS");
+        outline_button(f.d, {f.x, f.y, f.x + w1, f.y + S(26)}, L"SAVE SCREEN FOCUS", C_NEON, true, L"preset:screen save");
+        outline_button(f.d, {f.x + w1 + S(8), f.y, f.x + w1 + S(8) + w2, f.y + S(26)}, L"LOAD SCREEN FOCUS", C_SECOND, true, L"preset:screen");
+        f.y += S(34);
+        para(f, L"Focus on the screen (AUTOFOCUS or by hand, auto focus off), then SAVE. LOAD brings it back in about 3 s, no new sweep.", C_SECOND, f_small);
     }
     presets_x(f);
 }

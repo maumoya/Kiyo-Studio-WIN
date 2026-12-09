@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Anti-glare, ported from the Mac (6 of 6): glare is now a blown-out blob (a square 90% at luma 235 or more) plus a
+  rim, so thin bright text on a BIOS screen still counts (`test_sharp` bright-text scene: peaks at stop 2, the old
+  mask at 6). `kiyo-sharp` gives the median of 6 frames after 6 settle frames: 5 repeat reads on the MSI spread 0.6%
+  (was 33%). `autofocus` lands one step at a time on the first stop within 10% of the fine peak and refuses a flat
+  picture (live: 91% of the peak in 69 s). `preset screen` uses 1.5 ms (0.3 and 0.6 ms gave a black frame) and
+  takes `save` / `fresh`; a saved screen focus comes back in 1.8 s. Studio adds SAVE / LOAD SCREEN FOCUS.
 - Kiyo Studio 0.5.0: the Mac's video effects on Windows. Background blur, picture and scenes (studio, grid, sunset,
   office; aurora, flow, bokeh, pulse), eye contact, skins (dog, cat, bunny, shades, crown, with ears, cute eyes and
   tears on a pout), gestures (hearts, thumbs, peace, rock, wave, clap, confetti, with particles and shake), try-on

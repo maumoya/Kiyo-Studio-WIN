@@ -2,8 +2,9 @@
  * kiyo-sharp for Windows - print how sharp a camera's picture is right now (bigger = sharper).
  *
  * `kiyoctl autofocus` runs this at each focus stop and keeps the sharpest one.
- * It reads a few frames and measures edge strength in the middle of the picture, leaving out glare
- * (blown-out spots: lamps, windows, reflections), whose rim does not follow focus. See sharp.h.
+ * It reads 6 frames (after 6 to settle), measures edge strength in the middle of the picture, leaving out glare
+ * (blown-out spots: lamps, windows, reflections), whose rim does not follow focus, and prints the median,
+ * so one odd frame cannot win. See sharp.h.
  * Frames stay in memory: nothing is saved, nothing leaves the machine.
  *
  *   kiyo-sharp [vid:pid]     print one number
@@ -22,6 +23,7 @@
  */
 #define WIN32_LEAN_AND_MEAN
 #define _CRT_SECURE_NO_WARNINGS
+#include <algorithm>
 #include <windows.h>
 #include <mfapi.h>
 #include <mfidl.h>
@@ -181,8 +183,8 @@ static int run(const char *pick, int grid, double grid_s) {
     }
     if (FAILED(hr) || !w || !h) { fprintf(stderr, "kiyo-sharp: cannot start a capture\n"); rd->Release(); src->Shutdown(); src->Release(); return 1; }
 
-    int seen = 0, rc = 1;
-    double best = -1, last = 0, start = now_ms(), stop = grid ? (grid_s > 0 ? start + grid_s * 1000 : 1e300) : start + 8000;
+    int seen = 0, rc = 1, nsc = 0;
+    double scores[6], best = -1, last = 0, start = now_ms(), stop = grid ? (grid_s > 0 ? start + grid_s * 1000 : 1e300) : start + 8000;
     while (now_ms() < stop) {
         DWORD flags = 0;
         IMFSample *s = NULL;
@@ -212,9 +214,9 @@ static int run(const char *pick, int grid, double grid_s) {
                         printf("%.0f %d %d %d %d %d %d %d %d %d\n", t, z[0], z[1], z[2], z[3], z[4], z[5], z[6], z[7], z[8]);
                         if (fflush(stdout) != 0 || ferror(stdout)) stop = 0; /* the reader went away: stop */
                     }
-                } else if (seen > 6) {
+                } else if (seen > 6 && nsc < 6) {
                     double v = sharpness_of(base, (long)w, (long)h, (long)pitch);
-                    if (v > best) best = v;
+                    if (v >= 0) scores[nsc++] = v;
                 }
                 if (locked2d) b2->Unlock2D(); else buf->Unlock();
             }
@@ -227,6 +229,10 @@ static int run(const char *pick, int grid, double grid_s) {
     rd->Release();
     src->Shutdown();
     src->Release();
+    if (nsc) { /* median: one odd frame cannot set the score */
+        std::sort(scores, scores + nsc);
+        best = nsc % 2 ? scores[nsc / 2] : (scores[nsc / 2 - 1] + scores[nsc / 2]) / 2;
+    }
     if (grid) rc = seen > 6 ? 0 : 1;
     else if (best < 0) fprintf(stderr, "kiyo-sharp: no frames from the camera\n");
     else { printf("%.1f\n", best); rc = 0; }

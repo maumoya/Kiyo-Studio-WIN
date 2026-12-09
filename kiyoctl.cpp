@@ -399,7 +399,7 @@ static double sharpness(const char *score_cmd) {
 static int home_then(const Camera *cam, long from, long lo, long hi) { return focus_to(cam, from, lo, hi); }
 
 /* Step down from `from` to `to`, scoring each stop. Stops as soon as the picture falls off past the peak. */
-static int sweep(const Camera *cam, const char *score_cmd, long from, long to, long step, int settle_ms, long *best_f, double *best) {
+static int sweep(const Camera *cam, const char *score_cmd, long from, long to, long step, int settle_ms, long *best_f, double *best, double *low) {
     for (long f = from; f >= to; f -= step) {
         if (!set(cam, "focus-abs", f, 0)) return 0;
         pause_ms(settle_ms);
@@ -407,37 +407,90 @@ static int sweep(const Camera *cam, const char *score_cmd, long from, long to, l
         if (s < 0) { fprintf(stderr, "kiyoctl: the scoring command gave no number: %s\n", score_cmd); return 0; }
         printf("  focus %3ld  sharpness %.1f\n", f, s);
         fflush(stdout);
+        if (low && (*low < 0 || s < *low)) *low = s;
         if (s > *best) { *best = s; *best_f = f; }
         else if (*best > 0 && s < *best * 0.5 && f < *best_f) break;
     }
     return 1;
 }
 
-/* A coarse pass down from the top, a fine pass around the peak, then a homed move to the winner,
-   checked by a last measurement. Auto focus stays off afterwards. */
+/* Wait after each focus move before scoring. kiyo-sharp already drops its first 6 frames. */
+#ifndef AF_SETTLE_MS
+#define AF_SETTLE_MS 500
+#endif
+
+/* A real subject gives a sharp peak: measured 36x to 43x over the softest stop on a lit screen (Mac,
+   same Kiyo), 2.6x on a dark one. Below this there is nothing to focus on. */
+#define AF_MIN_CONTRAST 4
+
+/*
+ * Come down from `top` toward `bottom` one motor step at a time, scoring each stop, and stay on
+ * the first stop that reaches `want`. The lens has play: the same number lands somewhere else
+ * depending on the path that led there, so a homed jump to the best number often misses. Coming
+ * down slowly and stopping where the picture is measured sharp makes the result repeatable.
+ * Returns the stop, or -1; *got is the best score seen.
+ */
+static long land(const Camera *cam, const char *score_cmd, long top, long bottom, double want, int settle_ms, double *got) {
+    *got = -1;
+    for (long f = top; f >= bottom; f--) {
+        if (!set(cam, "focus-abs", f, 1)) return -1;
+        pause_ms(settle_ms);
+        double s = sharpness(score_cmd);
+        if (s < 0) return -1;
+        printf("  landing %3ld  sharpness %.1f\n", f, s);
+        fflush(stdout);
+        if (s > *got) *got = s;
+        if (s >= want) return f;
+    }
+    return -1;
+}
+
+/*
+ * The Kiyo's own autofocus hunts, and it locks onto the wrong thing when you film a screen.
+ * This finds the sharpest position by measuring the picture: a coarse pass down from the top,
+ * a fine pass around the peak, then a landing that comes down one step at a time and stays on
+ * the first stop within 10% of the fine peak; after a miss it aims for 95% of the best landing seen.
+ * A flat picture (screen off, covered, too dark) is refused instead of guessed. Auto focus stays off.
+ */
 static int cmd_autofocus(const Camera *cam, const char *score_cmd) {
     long lo, hi, best_f = -1, fine_f = -1;
-    double best = -1, fine = -1;
+    double best = -1, fine = -1, end = -1, low = -1, t0 = wall_ms();
     if (!focus_range(cam, &lo, &hi)) return 1;
     long coarse = (hi - lo) / 16 > 0 ? (hi - lo) / 16 : 1, step = coarse / 6 > 0 ? coarse / 6 : 1;
     printf("coarse pass\n");
+    fflush(stdout);
     if (!home_then(cam, hi, lo, hi)) return 1;
-    if (!sweep(cam, score_cmd, hi, lo, coarse, 800, &best_f, &best)) return 1;
+    if (!sweep(cam, score_cmd, hi, lo, coarse, AF_SETTLE_MS, &best_f, &best, &low)) return 1;
+    if (best < low * AF_MIN_CONTRAST) {
+        fprintf(stderr, "kiyoctl: nothing to focus on: the sharpest stop scored %.1f, the softest %.1f (screen off, covered or too dark?)\n", best, low);
+        return 1;
+    }
     long top = best_f + coarse > hi ? hi : best_f + coarse, bottom = best_f - coarse < lo ? lo : best_f - coarse;
     printf("fine pass\n");
+    fflush(stdout);
     if (!home_then(cam, top, lo, hi)) return 1;
-    if (!sweep(cam, score_cmd, top, bottom, step, 700, &fine_f, &fine)) return 1;
-    if (fine_f < 0 || fine < best * 0.8) { fine_f = best_f; fine = best; }
-    double peak = fine > best ? fine : best, end = -1;
+    if (!sweep(cam, score_cmd, top, bottom, step, AF_SETTLE_MS, &fine_f, &fine, NULL)) return 1;
+    if (fine_f < 0) { fine_f = best_f; fine = best; }
+    static const double share[3] = { 0.9, 0.85, 0.8 };
+    double reach = -1; /* best score any landing pass reached */
     for (int t = 0; t < 3; t++) {
-        long f = fine_f + t * step > hi ? hi : fine_f + t * step;
-        if (!focus_to(cam, f, lo, hi)) return 1;
-        end = sharpness(score_cmd);
-        if (end >= peak * 0.7) { printf("focus %ld  sharpness %.1f (peak seen %.1f)\n", f, end, peak); return 0; }
-        printf("  landing at %ld gave %.1f, trying again\n", f, end);
+        long from = fine_f + 2 * step > hi ? hi : fine_f + 2 * step;
+        long to = fine_f - 2 * step < lo ? lo : fine_f - 2 * step;
+        if (!home_then(cam, from, lo, hi)) return 1;
+        double want = fine * share[t];
+        /* The fine pass can read high: after a miss, aim for 95% of what a landing really reached. */
+        if (reach > 0 && reach * 0.95 < want) want = reach * 0.95;
+        long f = land(cam, score_cmd, from, to, want, AF_SETTLE_MS, &end);
+        if (end > reach) reach = end;
+        if (f >= 0) {
+            printf("focus %ld  sharpness %.1f (fine peak %.1f at %ld, %.0f%%)  took %.0f s\n",
+                   f, end, fine, fine_f, 100 * end / fine, (wall_ms() - t0) / 1000);
+            return 0;
+        }
+        printf("  no stop reached %.1f (best %.1f), trying again\n", want, end);
         fflush(stdout);
     }
-    fprintf(stderr, "kiyoctl: could not land on the sharp point (best seen %.1f at %ld, now %.1f)\n", peak, fine_f, end);
+    fprintf(stderr, "kiyoctl: could not land on the sharp point (fine peak %.1f at %ld, best landing %.1f)\n", fine, fine_f, end);
     return 1;
 }
 
@@ -776,9 +829,37 @@ static int cmd_autolock(const Camera *cam, int wb, int argc, char **argv) {
     return ok ? 0 : 1;
 }
 
-static int cmd_preset(const Camera *cam, const char *name) {
+static int cmd_save(const Camera *cam, const char *arg);
+static int cmd_load(const Camera *cam, const char *arg);
+
+/* The sharp screen settings (exposure + the focus autofocus measured) live in their own profile,
+   so `preset screen` brings the measured focus back instead of starting from a guess. */
+static void screen_profile(char *buf, size_t n) {
+    snprintf(buf, n, "%s\\.kiyoctl-screen", getenv("USERPROFILE") ? getenv("USERPROFILE") : ".");
+}
+
+static int cmd_preset(const Camera *cam, const char *name, const char *opt) {
+    char sp[1024];
+    screen_profile(sp, sizeof sp);
+    if (!strcmp(name, "screen") && opt && !strcmp(opt, "save")) {
+        long af = 1;
+        if (get(cam, "auto-focus", GET_CUR, &af) && af != 0) {
+            fprintf(stderr, "kiyoctl: auto focus is on: run kiyoctl preset screen fresh, then kiyoctl autofocus, then save\n");
+            return 1;
+        }
+        int r = cmd_save(cam, sp);
+        if (!r) printf("screen focus saved: kiyoctl preset screen puts it back\n");
+        return r;
+    }
+    if (!strcmp(name, "screen") && !_access(sp, 4) && !(opt && !strcmp(opt, "fresh"))) {
+        printf("using your saved screen settings (%s); kiyoctl preset screen fresh ignores them\n", sp);
+        return cmd_load(cam, sp);
+    }
     if (!strcmp(name, "screen")) {
-        long e = 3, lo, hi;
+        /* 1.5 ms, kept inside what this camera offers. Measured on a Razer Kiyo filming a BIOS screen:
+           0.3 and 0.6 ms give a black frame (mean luma 3); 1.5 ms keeps the text and cuts blown pixels
+           from 11.8% (auto exposure) to 2.0%; longer times read the same. */
+        long e = 15, lo, hi;
         if (get(cam, "exposure-time-abs", GET_MIN, &lo) && get(cam, "exposure-time-abs", GET_MAX, &hi) && lo < hi) {
             if (e < lo) e = lo;
             if (e > hi) e = hi;
@@ -1815,7 +1896,8 @@ static void usage(void) {
         "      --min <n>                softest zone must be at least n (default 20)\n"
         "  kiyoctl autoexpose [--wait ms]  one-shot exposure: meter once, then hold it (no pumping)\n"
         "  kiyoctl autowb [--wait ms]   one-shot white balance: meter once, then hold the colour\n"
-        "  kiyoctl preset screen        filming a monitor: short manual exposure, no glow\n"
+        "  kiyoctl preset screen [save|fresh]  filming a monitor: short manual exposure, no glow;\n"
+        "                               save keeps the focus autofocus found, later runs put it back\n"
         "  kiyoctl preset default       everything back to the camera's defaults\n"
         "  kiyoctl save [file]          write the current settings (default %%USERPROFILE%%\\.kiyoctl)\n"
         "  kiyoctl load [file]          put saved settings back, e.g. after a replug\n"
@@ -1902,7 +1984,7 @@ int main(int argc, char **argv) {
     }
     if (!strcmp(cmd, "autoexpose")) return cmd_autolock(cam, 0, argc - a, argv + a);
     if (!strcmp(cmd, "autowb")) return cmd_autolock(cam, 1, argc - a, argv + a);
-    if (!strcmp(cmd, "preset") && x) return cmd_preset(cam, x);
+    if (!strcmp(cmd, "preset") && x) return cmd_preset(cam, x, y);
     if (!strcmp(cmd, "info")) return cmd_info(cam);
     if (!strcmp(cmd, "pantilt")) return cmd_pantilt(cam, x, y);
     if (!strcmp(cmd, "fov")) return cmd_fov(cam, x);

@@ -2,7 +2,7 @@
 
 Every feature ships on both. This page says where each feature stands on Windows.
 
-**Score: 48 of 48 portable features, 5 of 5 virtual camera features, 10 of 11 video effects (was 1 of 9 ML features; LOOK AGE is the one left).** Tested live on
+**Score: 48 of 48 portable features, 5 of 5 virtual camera features, 10 of 11 video effects (was 1 of 9 ML features; LOOK AGE is the one left), 6 of 6 anti-glare features from Mac 874b994 (was 0 of 6).** Tested live on
 the MSI with a Razer Kiyo, 2026-12-06. Two rows are built but could not be fully tested live (marked below).
 
 ## kiyoctl commands
@@ -11,9 +11,11 @@ the MSI with a Razer Kiyo, 2026-12-06. Two rows are built but could not be fully
 |---|---|---|---|
 | list, show [--json], get, set | yes | yes (0.4.0) | DirectShow IAMCameraControl, IAMVideoProcAmp |
 | focus n / auto | yes | yes (0.4.0) | same move: home low, top, step down by 8 |
-| autofocus [--score cmd] | yes | yes (0.4.0) | kiyo-sharp.exe, Media Foundation |
+| autofocus [--score cmd]: step-by-step landing, flat-picture refusal | yes | yes (0.4.0; landing: Unreleased) | kiyo-sharp.exe, Media Foundation |
 | straight [--check --hold --roi --min --profile --force] | yes | yes (0.4.0) | kiyo-sharp.exe --grid |
 | preset screen / default | yes | yes (0.4.0) | |
+| preset screen at 1.5 ms, save / fresh (Screen Focus Memory) | yes | yes (Unreleased) | %USERPROFILE%\\.kiyoctl-screen |
+| glare blob mask, median-of-6 sharpness | yes | yes (Unreleased) | sharp.h, test_sharp.exe in CI |
 | save, load | yes | yes (0.4.0) | %USERPROFILE%\.kiyoctl, same format |
 | watch | yes (IOKit) | yes (0.4.0) | CM_Register_Notification |
 | info, models | yes | yes (0.5.0) | USB id from the device path |
@@ -35,7 +37,7 @@ The Mac app's Studio window, screen by screen, on Windows (`kiyo-studio.exe`, St
 | Main layout: top bar, preview with HUD, MIRROR, 380 px sidebar, status line | yes | yes | same colours, cut corners and grid |
 | Terms screen (OK, ACCEPT / QUIT) | yes | yes | TERMS.md built into the exe |
 | EFFECTS > RAZER KIYO: ring light card, auto switches, sliders, LOCK EXPOSURE / WHITE BALANCE | yes | yes | |
-| EFFECTS > PRESETS: zoom 1.0-1.4x, zoom spots 1-5, STRAIGHT LENS, AUTOFOCUS, SCREEN, DEFAULTS | yes | yes (zoom spots: Studio 0.4.0) | |
+| EFFECTS > PRESETS: zoom 1.0-1.4x, zoom spots 1-5, STRAIGHT LENS, AUTOFOCUS, SCREEN, DEFAULTS, SAVE / LOAD SCREEN FOCUS | yes | yes (zoom spots: Studio 0.4.0) | |
 | EFFECTS: exposure, warmth, tint, vibrance, sharpen, lighting, frames, nudge, Fast/Best | yes | yes (Studio 0.2.0) | in the virtual camera too (not frames or nudge) |
 | EFFECTS: .cube LUT | yes | yes (Studio 0.4.0) | any 3D .cube, size 2 to 65, tetrahedral interpolation |
 | EFFECTS: studio light aimed at the face | yes | yes (Studio 0.4.0) | Windows FaceDetector |
