@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Plan: GAMER setting (`docs/GAMER-PLAN.md`), plan only, no app code. Covers how a running game is detected, what gets
+  lowered (`SetPriorityClass` BELOW_NORMAL + EcoQoS), the never list (system, security, Kiyo), safety (easy off,
+  restore on exit, crash journal replayed by KiyoctlWatch), the overhead budget (off: 0; game running: < 0.3% of one
+  core, < 2 MB) and the keep-or-cut rule (ship only at +3% FPS or better). App code changed: 0 lines.
+
 - Kiyo Studio 0.6.2: same look as Mac PR #54. Red LIVE pill; resolution, FPS, faces and GESTURE badges on the video;
   pins across the top of the video, effect chips along its bottom edge; header KIYO PRO CAMERA: ON/OFF chip with
   ARRANGE, INSTALL, REMOVE and UNINSTALL ALL (asks first); COACH step checklist (done, current, to do); voice switch
