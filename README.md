@@ -22,7 +22,7 @@
 
 # kiyoctl for Windows: Razer Kiyo camera settings on Windows
 
-**Versions available:** [Mac](https://github.com/maumoya/Kiyo-Studio-MAC) · **Windows** (this repo, in development) · iOS (coming soon) · [Website](https://maumoya.github.io/Kiyo-Studio-WIN/)
+**Versions available:** [Mac](https://github.com/maumoya/Kiyo-Studio-MAC) · **Windows** (this repo, in development) · iOS (coming soon) · [Website](https://maumoya.github.io/Kiyo-Studio-WIN/) · [All features (Mac + Windows)](https://claude.ai/artifact/CbgLqDQTNU7mcRVJZ5XCSH)
 
 The Windows version of [Kiyo Studio for Mac](https://github.com/maumoya/Kiyo-Studio-MAC), the original. Every
 feature and change ships in both versions ([parity table](docs/PARITY.md)).
