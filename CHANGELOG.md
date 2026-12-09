@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Kiyo Studio 0.6.3: listed in Settings > Apps > Installed apps and in Start, the way KiyoDriver sits in /Applications
+  on the Mac. Every start (or `kiyo-studio.exe --register`) writes `HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\KiyoStudio`
+  (DisplayName, DisplayVersion from `APP_VERSION`, Publisher, DisplayIcon, InstallLocation, EstimatedSize, NoModify=1,
+  NoRepair=1, UninstallString = `kiyo-studio.exe --uninstall`, which opens UNINSTALL ALL) and
+  `Start Menu\Programs\Kiyo Studio.lnk`; no admin. UNINSTALL ALL removes both; a rerun rewrites the same key and
+  shortcut. APP > Installed parts gets an "Installed apps and Start" row. Before / after: listed in Installed apps
+  no → yes; Start menu entry no → yes; `test.ps1` checks without a camera 1 → 6.
+
 - Kiyo Studio 0.6.3: GAMER, built from `docs/GAMER-PLAN.md`. New `gamer.h` (never list, keep list, journal,
   BELOW_NORMAL + EcoQoS, exact restore), `studio-gamer.inc` (header chip with hover list, APP > Gamer card, pin,
   Ctrl+Alt+G, foreground hook only while on, full screen or My games detection, restore on quit, sign-out and crash),

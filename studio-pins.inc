@@ -381,10 +381,81 @@ static bool link_registered() {
     return true;
 }
 static void link_remove() { RegDeleteTreeW(HKEY_CURRENT_USER, L"Software\\Classes\\kiyostudio"); }
+
+/* Settings > Apps > Installed apps and the Start menu, the way /Applications lists the Mac app: one per-user
+   uninstall entry (HKCU, no admin) and one Start menu shortcut. Every start rewrites both, so a moved folder or a
+   new version updates the same row instead of adding a second one. UNINSTALL ALL (or Uninstall in Settings, which
+   runs "kiyo-studio.exe --uninstall") removes both. */
+#define KIYO_UNINSTALL_KEY L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\KiyoStudio"
+static ULONGLONG dir_bytes(const std::wstring &dir, int depth) {
+    ULONGLONG n = 0;
+    WIN32_FIND_DATAW fd;
+    HANDLE h = FindFirstFileW((dir + L"\\*").c_str(), &fd);
+    if (h == INVALID_HANDLE_VALUE) return 0;
+    do {
+        if (!wcscmp(fd.cFileName, L".") || !wcscmp(fd.cFileName, L"..")) continue;
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) continue; /* never follow a link out of the folder */
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) { if (depth < 4) n += dir_bytes(dir + L"\\" + fd.cFileName, depth + 1); }
+        else n += ((ULONGLONG)fd.nFileSizeHigh << 32) | fd.nFileSizeLow;
+    } while (FindNextFileW(h, &fd));
+    FindClose(h);
+    return n;
+}
+static std::wstring start_menu_link() {
+    PWSTR p = NULL;
+    std::wstring r;
+    if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Programs, 0, NULL, &p))) r = std::wstring(p) + L"\\Kiyo Studio.lnk";
+    CoTaskMemFree(p);
+    return r;
+}
+static void app_register(const std::wstring &exe) {
+    std::wstring dir = exe.substr(0, exe.find_last_of(L'\\'));
+    HKEY k;
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, KIYO_UNINSTALL_KEY, 0, NULL, 0, KEY_WRITE, NULL, &k, NULL) == ERROR_SUCCESS) {
+        auto sz = [&](const wchar_t *name, const std::wstring &v) { RegSetValueExW(k, name, 0, REG_SZ, (const BYTE *)v.c_str(), (DWORD)((v.size() + 1) * sizeof(wchar_t))); };
+        auto dw = [&](const wchar_t *name, DWORD v) { RegSetValueExW(k, name, 0, REG_DWORD, (const BYTE *)&v, sizeof v); };
+        sz(L"DisplayName", L"Kiyo Studio");
+        sz(L"DisplayVersion", APP_VERSION);
+        sz(L"Publisher", L"Mauricio Alonso Moya Tapia");
+        sz(L"DisplayIcon", exe + L",0");
+        sz(L"InstallLocation", dir);
+        sz(L"UninstallString", L"\"" + exe + L"\" --uninstall");
+        sz(L"URLInfoAbout", L"https://github.com/maumoya/Kiyo-Studio-WIN");
+        dw(L"EstimatedSize", (DWORD)(dir_bytes(dir, 0) / 1024)); /* KB, as Windows reads it */
+        dw(L"NoModify", 1);
+        dw(L"NoRepair", 1);
+        RegCloseKey(k);
+    }
+    std::wstring lnk = start_menu_link();
+    if (lnk.empty()) return;
+    HRESULT ci = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
+    IShellLinkW *sl = NULL;
+    if (SUCCEEDED(CoCreateInstance(CLSID_ShellLink, NULL, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&sl)))) {
+        sl->SetPath(exe.c_str());
+        sl->SetWorkingDirectory(dir.c_str());
+        sl->SetIconLocation(exe.c_str(), 0);
+        sl->SetDescription(L"Kiyo Studio: camera controls and picture effects");
+        IPersistFile *pf = NULL;
+        if (SUCCEEDED(sl->QueryInterface(IID_PPV_ARGS(&pf)))) { pf->Save(lnk.c_str(), TRUE); pf->Release(); } /* same name: overwrites, never a second one */
+        sl->Release();
+    }
+    if (SUCCEEDED(ci)) CoUninitialize();
+}
+static bool app_registered() {
+    HKEY k;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, KIYO_UNINSTALL_KEY, 0, KEY_READ, &k)) return false;
+    RegCloseKey(k);
+    return true;
+}
+static void app_unregister() {
+    RegDeleteTreeW(HKEY_CURRENT_USER, KIYO_UNINSTALL_KEY);
+    std::wstring lnk = start_menu_link();
+    if (!lnk.empty()) DeleteFileW(lnk.c_str());
+}
 static void installed_card(Flow &f) {
     static ULONGLONG at;
-    static bool vc, ln;
-    if (GetTickCount64() - at > 2000) { at = GetTickCount64(); vc = vcam_installed(); ln = link_registered(); }
+    static bool vc, ln, ar;
+    if (GetTickCount64() - at > 2000) { at = GetTickCount64(); vc = vcam_installed(); ln = link_registered(); ar = app_registered(); }
     section(f, L"Installed parts");
     card(f, [](Flow &in) {
         struct Row { const wchar_t *name, *sub; bool on; const wchar_t *up, *rm; } rows[] = {
@@ -392,6 +463,7 @@ static void installed_card(Flow &f) {
             {L"Virtual camera", vc ? L"installed for every user" : L"not installed", vc, vc ? L"inst:vcam:update" : nullptr, vc ? L"vcam:uninstall" : nullptr},
             {L"Start with Windows", g_startup ? L"on (HKCU Run key)" : L"off", g_startup, nullptr, g_startup ? L"inst:startup:remove" : nullptr},
             {L"kiyostudio:// links", ln ? L"registered for this user" : L"not registered", ln, nullptr, ln ? L"inst:link:remove" : nullptr},
+            {L"Installed apps and Start", ar ? L"listed for this user (HKCU uninstall entry, Start menu shortcut)" : L"not listed", ar, nullptr, nullptr},
         };
         for (auto &r : rows) {
             int bx = in.x + in.w;
@@ -417,12 +489,14 @@ static bool inst_button(const std::wstring &id) {
     if (id == L"inst:link:remove") { link_remove(); set_msg(L"kiyostudio:// links removed for this user (the next start adds them back)."); return true; }
     if (id == L"inst:all") {
         const wchar_t *ask = L"Uninstall Kiyo Studio?\n\n"
-                             L"This turns off Start with Windows, removes the kiyostudio:// links and the tray icon, "
+                             L"This turns off Start with Windows, removes the kiyostudio:// links, the tray icon, "
+                             L"the Installed apps entry and the Start menu shortcut, "
                              L"uninstalls the virtual camera (Windows asks for an administrator) and quits. "
                              L"The app folder opens so you can delete it.\n\nYour settings and profiles stay.";
         if (MessageBoxW(g_wnd, ask, L"Kiyo Studio", MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) != IDYES) { set_msg(L"Cancelled: nothing changed."); return true; }
         if (g_startup) { startup_set(false); g_startup = false; }
         link_remove();
+        app_unregister();
         if (vcam_installed()) vcam_admin(false);
         tray_apply(false);
         ShellExecuteW(NULL, L"open", exe_dir().c_str(), NULL, NULL, SW_SHOWNORMAL);

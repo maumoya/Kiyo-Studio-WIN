@@ -9,6 +9,20 @@ function ok($name, $got, $want) {
 }
 $G = Join-Path $PSScriptRoot 'test_gamer.exe'   # GAMER needs no camera: run it first
 if (Test-Path $G) { & $G; ok 'test_gamer' $LASTEXITCODE 0 }
+$S = Join-Path $PSScriptRoot 'kiyo-studio.exe'   # Installed apps entry: needs no camera either
+if (Test-Path $S) {
+  Start-Process $S -ArgumentList '--register' -Wait
+  Start-Process $S -ArgumentList '--register' -Wait   # twice: the same row is updated, never a second one
+  Start-Process $S -ArgumentList '--version' -Wait
+  $ver = ((Get-Content (Join-Path $PSScriptRoot 'kiyo-studio.version')) -split ' ')[0]
+  $u = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall'
+  $e = Get-ItemProperty "$u\KiyoStudio" -ErrorAction SilentlyContinue
+  ok 'Installed apps entry exists' ($null -ne $e) $true
+  ok 'Installed apps version' $e.DisplayVersion $ver
+  ok 'Installed apps name' $e.DisplayName 'Kiyo Studio'
+  ok 'Installed apps: one row' @(Get-ChildItem $u | Where-Object { (Get-ItemProperty $_.PSPath).DisplayName -eq 'Kiyo Studio' }).Count 1
+  ok 'Start menu shortcut' (Test-Path (Join-Path ([Environment]::GetFolderPath('Programs')) 'Kiyo Studio.lnk')) $true
+}
 & $K list *> $null
 if ($LASTEXITCODE -ne 0) { 'no camera plugged in, nothing to test'; exit 1 }
 & $K save $T > $null
