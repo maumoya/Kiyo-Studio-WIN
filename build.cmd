@@ -17,8 +17,11 @@ cl %FLAGS% kiyo-sharp.cpp kiyo-sharp.res /Fe:kiyo-sharp.exe || exit /b 1
 cl %FLAGS% test_sharp.cpp /Fe:test_sharp.exe || exit /b 1
 rc /nologo /fo kiyo-studio.res kiyo-studio.rc || exit /b 1
 cl %FLAGS% /DUNICODE /D_UNICODE kiyo-studio.cpp kiyo-studio.res /Fe:kiyo-studio.exe /link /SUBSYSTEM:WINDOWS || exit /b 1
-del /q *.obj *.res 2>nul
-echo built kiyoctl.exe, kiyo-sharp.exe, test_sharp.exe and kiyo-studio.exe
+rc /nologo /fo kiyo-vcam.res kiyo-vcam.rc || exit /b 1
+cl %FLAGS% /DUNICODE /D_UNICODE /LD kiyo-vcam.cpp kiyo-vcam.res /Fe:kiyo-vcam.dll /link /DEF:kiyo-vcam.def || exit /b 1
+cl %FLAGS% test_vcam.cpp /Fe:test_vcam.exe || exit /b 1
+del /q *.obj *.res *.exp *.lib 2>nul
+echo built kiyoctl.exe, kiyo-sharp.exe, test_sharp.exe, kiyo-studio.exe, kiyo-vcam.dll and test_vcam.exe
 exit /b 0
 :novs
 echo build: no Visual Studio C++ build tools found

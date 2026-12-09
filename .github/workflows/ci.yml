@@ -21,6 +21,11 @@ jobs:
       - name: glare test (sharpness scores on a drawn scene)
         shell: pwsh
         run: ./test_sharp.exe; if ($LASTEXITCODE -ne 0) { throw "test_sharp failed" }
+      - name: virtual camera (loads kiyo-vcam.dll in-process; no install, no registry)
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "$env:windir\System32\mfplat.dll")) { Write-Warning 'no Media Foundation on this runner: skipped'; exit 0 }
+          ./test_vcam.exe kiyo-vcam.dll; if ($LASTEXITCODE -ne 0) { throw "test_vcam failed" }
       - name: smoke test (no camera on the runner)
         shell: pwsh
         run: |

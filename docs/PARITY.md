@@ -16,7 +16,7 @@ Every feature ships on both. This table says where each `kiyoctl` command stands
 | autoexpose, autowb | yes | yes (0.5.0) | one-shot: auto, settle, lock |
 | razer (Pro / Pro Ultra extras) | yes | not yet | |
 | guard, privacy, allow, verify | yes | not yet | privacy and allow need the virtual camera |
-| virtual camera for calls | yes | Phase 2 | Media Foundation virtual camera |
+| virtual camera for calls | yes | yes, opt-in (unreleased) | Media Foundation virtual camera, Windows 11; the owner installs it as admin |
 
 ## Kiyo Studio window
 
@@ -34,13 +34,13 @@ MSI with a Razer Kiyo, 2026-12-05.
 | Profile bar: PROFILE menu, UNSAVED, SAVE, REVERT, RESET | yes | yes | profiles are `%USERPROFILE%\.kiyoctl-<name>` |
 | APP: use in calls, updates, profiles folder, terms, versions | yes | yes | CHECK FOR UPDATES asks GitHub (WinHTTP); daily check can be turned off |
 | APP: last 3 backups with RESTORE, TEST IN BROWSER | yes | yes (Studio 0.2.0) | 20 backups kept |
-| EFFECTS: exposure, warmth, tint, vibrance, sharpen, lighting, frames, nudge, Fast/Best | yes | yes (Studio 0.2.0) | preview only until the virtual camera |
+| EFFECTS: exposure, warmth, tint, vibrance, sharpen, lighting, frames, nudge, Fast/Best | yes | yes (Studio 0.2.0) | in the virtual camera too (not frames or nudge) |
 | Tray icon and menu, show-in-tray setting, kiyostudio:// links | yes | yes (Studio 0.2.0) | |
 | Blur, backgrounds, follow me, eye contact, masks, gestures, try-on, analysis | yes | not yet | need on-device ML |
-| Video effects and the virtual camera | yes | Phase 2 | |
+| Video effects and the virtual camera | yes | yes, opt-in (unreleased) | install-vcam.ps1 / uninstall-vcam.ps1 |
 
-Full feature audit against the Mac list: 32 of 48 portable features on Windows (was 13). ML effects and the
-virtual camera are Phase 2.
+Full feature audit against the Mac list: 33 of 48 portable features on Windows (was 32), with the opt-in virtual
+camera. ML effects are Phase 2.
 
 ## How the controls map
 
