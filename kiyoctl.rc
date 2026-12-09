@@ -1,10 +1,11 @@
 // kiyoctl resources: the app icon and the version info Task Manager shows.
 #include <winver.h>
+#include "version.h"
 1 ICON "assets\\kiyo.ico"
 
 VS_VERSION_INFO VERSIONINFO
-FILEVERSION 0,5,0,0
-PRODUCTVERSION 0,5,0,0
+FILEVERSION KIYOCTL_VER_MAJOR,KIYOCTL_VER_MINOR,KIYOCTL_VER_PATCH,0
+PRODUCTVERSION STUDIO_VER_MAJOR,STUDIO_VER_MINOR,STUDIO_VER_PATCH,0
 FILEOS VOS_NT_WINDOWS32
 FILETYPE VFT_APP
 BEGIN
@@ -14,12 +15,12 @@ BEGIN
     BEGIN
       VALUE "CompanyName", "Mauricio Alonso Moya Tapia"
       VALUE "FileDescription", "Kiyo camera control (kiyoctl)"
-      VALUE "FileVersion", "0.5.0"
+      VALUE "FileVersion", KIYOCTL_VER_STR
       VALUE "InternalName", "kiyoctl"
       VALUE "LegalCopyright", "Copyright (c) Mauricio Alonso Moya Tapia. Unofficial; not affiliated with Razer Inc."
       VALUE "OriginalFilename", "kiyoctl.exe"
       VALUE "ProductName", "Kiyo Studio for Windows"
-      VALUE "ProductVersion", "0.5.0"
+      VALUE "ProductVersion", STUDIO_VER_STR
     END
   END
   BLOCK "VarFileInfo"

@@ -18,6 +18,9 @@ jobs:
       - name: build (warnings are errors)
         shell: cmd
         run: build.cmd
+      - name: version resources match version.h (Explorer > Properties, --version)
+        shell: pwsh
+        run: ./tools/check-version.ps1; if ($LASTEXITCODE -ne 0) { throw "version check failed" }
       - name: glare test (sharpness scores on a drawn scene)
         shell: pwsh
         run: ./test_sharp.exe; if ($LASTEXITCODE -ne 0) { throw "test_sharp failed" }
