@@ -43,7 +43,8 @@
 #pragma comment(lib, "shell32.lib")
 #pragma comment(lib, "user32.lib")
 
-#define VERSION "0.6.0"
+#include "version.h"
+#define VERSION KIYOCTL_VER_STR
 #define RAZER_VID 0x1532
 #define KIYO_PID 0x0E03
 

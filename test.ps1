@@ -9,7 +9,7 @@ function ok($name, $got, $want) {
 }
 $G = Join-Path $PSScriptRoot 'test_gamer.exe'   # GAMER needs no camera: run it first
 if (Test-Path $G) { & $G; ok 'test_gamer' $LASTEXITCODE 0 }
-$S = Join-Path $PSScriptRoot 'kiyo-studio.exe'   # Installed apps entry: needs no camera either
+$S =Join-Path $PSScriptRoot 'kiyo-studio.exe'   # Installed apps entry: needs no camera either
 if (Test-Path $S) {
   Start-Process $S -ArgumentList '--register' -Wait
   Start-Process $S -ArgumentList '--register' -Wait   # twice: the same row is updated, never a second one
@@ -23,6 +23,7 @@ if (Test-Path $S) {
   ok 'Installed apps: one row' @(Get-ChildItem $u | Where-Object { (Get-ItemProperty $_.PSPath).DisplayName -eq 'Kiyo Studio' }).Count 1
   ok 'Start menu shortcut' (Test-Path (Join-Path ([Environment]::GetFolderPath('Programs')) 'Kiyo Studio.lnk')) $true
 }
+& (Join-Path $PSScriptRoot 'tools\check-version.ps1') > $null; ok 'version resources match version.h' $LASTEXITCODE 0
 & $K list *> $null
 if ($LASTEXITCODE -ne 0) { 'no camera plugged in, nothing to test'; exit 1 }
 & $K save $T > $null

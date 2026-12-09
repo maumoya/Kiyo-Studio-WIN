@@ -55,7 +55,10 @@
 #pragma comment(lib, "winhttp.lib")
 #pragma comment(lib, "uuid.lib")
 
-#define APP_VERSION L"0.6.3"
+#include "version.h"
+#define KIYO_WIDE2(s) L##s
+#define KIYO_WIDE(s) KIYO_WIDE2(s)
+#define APP_VERSION KIYO_WIDE(STUDIO_VER_STR)
 #define IDR_TERMS 101
 #define WM_APP_FRAME (WM_APP + 1)
 #define WM_APP_LINE (WM_APP + 2)
