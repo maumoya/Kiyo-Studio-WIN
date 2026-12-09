@@ -82,6 +82,7 @@ virtual camera with effects.
 
 | Version | What you get |
 |---|---|
+| Studio 0.6.0 | **Tray clicks and favorites**: one click on the tray icon opens a mini popup (live preview, your favorites, OPEN STUDIO); a double-click opens Studio; a right-click shows only your favorites; Shift+right-click shows every option. Right-click a switch or tab in Studio to pin it; ARRANGE reorders the chips, X removes one. Pins live in the settings file (`%USERPROFILE%\.kiyo-studio`, key `Pins`). Flipping a favorite from the tray takes 2 clicks (was about 4: open Studio, find the tab, click, close). The APP tab lists each installed part with UPDATE / REMOVE / UNINSTALL, plus UNINSTALL ALL (asks first) |
 | Studio 0.5.0 | **The Mac's video effects on Windows**: background blur, picture and scenes (studio, grid, sunset, office; aurora, flow, bokeh, pulse), eye contact, skins (dog, cat, bunny, shades, crown, with ears, cute eyes, tears on a pout), gestures (hearts, thumbs, peace, rock, wave, clap, confetti, with particles and shake), try-on looks, skin metrics and the CHECK tab. They run on five MediaPipe models (Apache-2.0) that `tools\fetch-models.ps1` downloads and hash-checks on your PC; Windows ML runs them. The effects take 6-8 ms a frame at 1080p on the MSI. LOOK AGE is not on Windows yet |
 | Unreleased | **Anti-glare from the Mac**: blob glare mask (bright text still counts), median-of-6 sharpness, autofocus that lands step by step and refuses a flat picture, `preset screen` at 1.5 ms with `save` / `fresh`, and Studio's Screen Focus Memory buttons |
 | 0.6.0 / Studio 0.4.0 | **Every portable Mac feature (48 of 48)**: `razer`, `guard`, `privacy`, `allow`, `verify`; Studio gets TEST, COMPARE, DEVICE, a USB 2 warning, zoom spots, .cube LUTs, follow me and a face-aimed studio light, COACH, camera off (Ctrl+Alt+K), Guard, camera access and a tab layout editor. All effects on now run at 29 fps at 1080p (was 8-9). The ML effects that need a model are listed in [PARITY](docs/PARITY.md#video-effects) |
@@ -159,6 +160,7 @@ provenance file (`.intoto.jsonl`); check a zip before you use it with
 - Delete the `models` folder next to `kiyo-studio.exe`, if you fetched the models.
 - Stop a running `kiyoctl watch` with Ctrl-C first.
 - Installed the virtual camera? Run `uninstall-vcam.ps1` (or UNINSTALL VIRTUAL CAMERA in Kiyo Studio's APP tab) first.
+- Or use UNINSTALL ALL in Kiyo Studio's APP tab: it asks first, then turns off start with Windows, removes the `kiyostudio://` link and the virtual camera, and opens the folder for you to delete.
 
 kiyoctl and Kiyo Studio write no registry keys, no services and no scheduled tasks. Only the opt-in virtual camera
 writes to the registry, and only when you install it (below).
