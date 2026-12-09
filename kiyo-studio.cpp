@@ -54,7 +54,7 @@
 #pragma comment(lib, "winmm.lib")
 #pragma comment(lib, "winhttp.lib")
 
-#define APP_VERSION L"0.6.0"
+#define APP_VERSION L"0.6.1"
 #define IDR_TERMS 101
 #define WM_APP_FRAME (WM_APP + 1)
 #define WM_APP_LINE (WM_APP + 2)
@@ -1591,18 +1591,8 @@ static void paint_preview(HDC d, RECT pr) {
         text(d, L"Windows lets one app read the picture at a time; the preview comes back when kiyoctl is done.", sub, f_small, C_SECOND,
              DT_CENTER | DT_WORDBREAK);
     }
-    /* quick switches under the picture */
-    int x = pic.left, y = pic.bottom + S(12);
-    struct Q { const wchar_t *label; bool on; const wchar_t *id; } qs[] = {{L"MIRROR", g_mirror, L"mirror"}};
-    for (auto &q : qs) {
-        std::wstring s = std::wstring(q.label) + (q.on ? L"  ON" : L"  OFF");
-        int bw = text_w(d, s, f_monob) + S(22);
-        RECT r = {x, y, x + bw, y + S(28)};
-        angular(d, r, q.on ? hex(0x14240F) : C_RAISED, q.on ? C_NEON : C_BORDER, 1, 6);
-        text(d, s, r, f_monob, q.on ? C_NEON : C_SECOND, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-        g_hits.push_back({r, H_SWITCH, q.id, "", 0, 0, {}});
-        x += bw + S(8);
-    }
+    /* one row under the picture: the pin badge, then every pinned feature (the old quick switches are default pins) */
+    int y = pins_row(d, pic.left, pic.bottom + S(12), pic.right, true) + S(8);
     /* the effects that are on, as chips; a click turns that one off (as the Mac's effect chips) */
     std::vector<std::pair<std::wstring, std::wstring>> chips;
     if (g_light) chips.push_back({std::wstring(L"LIGHT \x00B7 ") + LIGHTS[g_light], L"light:0"});
@@ -1611,6 +1601,7 @@ static void paint_preview(HDC d, RECT pr) {
     if (std::atomic_load(&g_lut)) chips.push_back({L"LUT", L"lut:off"});
     if (g_follow) chips.push_back({L"FOLLOW ME", L"follow"});
     fx_chips(chips);
+    int x = pic.left;
     for (auto &c : chips) {
         std::wstring s = c.first + L"  \x2715";
         for (auto &ch : s) ch = (wchar_t)towupper(ch);
@@ -1622,8 +1613,6 @@ static void paint_preview(HDC d, RECT pr) {
         g_hits.push_back({r, H_BUTTON, c.second, "", 0, 0, {}});
         x += bw + S(8);
     }
-    pins_row(d, pic.left, y + S(36), pic.right, true); /* favorites: right-click a switch or tab to pin it */
-    if (chips.empty()) text(d, L"Mirror flips this preview only, as on the Mac.", {x + S(6), y, pic.right, y + S(28)}, f_small, C_SECOND);
 }
 
 static void paint_terms(HDC d, RECT c) {

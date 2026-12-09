@@ -1,5 +1,7 @@
-/* Kiyo Studio 0.6.0 (included in kiyo-studio.cpp after studio-fx-ui.inc): favorites (pins), the tray mini popup
-   and the installed-parts card. Pins live in the settings file (key "Pins", a comma list), like every other setting. */
+/* Kiyo Studio 0.6.1 (included in kiyo-studio.cpp after studio-fx-ui.inc): favorites (pins), the tray mini popup
+   and the installed-parts card. Pins live in the settings file (key "Pins", a comma list), like every other setting.
+   0.6.1 (Mac parity): any switch or background tile can be pinned (right-click > Pin to screen), and the pins are the one
+   row under the picture. The old quick switches are default pins, added once (key "PinsSeeded"), up to PIN_CAP. */
 
 /* ---------- what can be pinned ---------- */
 enum PinKind { PIN_SWITCH, PIN_ACTION, PIN_TAB };
@@ -8,7 +10,16 @@ static const PinDef PIN_DEFS[] = {
     {L"mirror", L"MIRROR", PIN_SWITCH},         {L"follow", L"FOLLOW ME", PIN_SWITCH}, {L"fx:eyes", L"EYE CONTACT", PIN_SWITCH},
     {L"privacy", L"CAMERA OFF", PIN_SWITCH},    {L"guard", L"GUARD", PIN_SWITCH},      {L"nudge", L"NUDGE", PIN_ACTION},
     {L"straight", L"STRAIGHT LENS", PIN_ACTION}, {L"fx:reset", L"NO EFFECTS", PIN_ACTION},
+    {L"fx:detect", L"DETECTION", PIN_SWITCH},   {L"fx:metrics", L"SKIN METRICS", PIN_SWITCH},
+    {L"coach", L"SCREEN COACH", PIN_SWITCH},    {L"coachvoice", L"TALK", PIN_SWITCH},
 };
+/* gestures (fxg:<key>) and background tiles (bg:<key>) are pinnable too; their names come from the effect tables */
+static const size_t PIN_CAP = 10;
+static const wchar_t *const PIN_DEFAULTS[] = {L"mirror", L"fx:eyes", L"follow", L"bg:blur", L"coach"}; /* the old quick switches, as on the Mac */
+static std::wstring pin_upper(std::wstring s) {
+    for (auto &c : s) c = (wchar_t)towupper(c);
+    return s;
+}
 static std::vector<std::wstring> g_pins;
 static bool g_pins_loaded, g_pins_arrange;
 
@@ -21,12 +32,32 @@ static bool pin_known(const std::wstring &id, std::wstring *label = nullptr, Pin
     }
     for (auto &p : PIN_DEFS)
         if (id == p.id) { if (label) *label = p.label; if (kind) *kind = p.kind; return true; }
+    for (int i = 0; i < 8; i++)
+        if (id == L"fxg:" + widen(GEST_K[i])) { if (label) *label = pin_upper(GEST_N[i]); if (kind) *kind = PIN_SWITCH; return true; }
+    for (int i = 1; i < NK(BG_K); i++) /* 0 is "none": nothing to pin */
+        if (id == L"bg:" + widen(BG_K[i])) {
+            if (label) *label = i == 1 ? std::wstring(L"BLUR") : pin_upper(BG_N[i]) + L" BG";
+            if (kind) *kind = PIN_SWITCH;
+            return true;
+        }
     return false;
 }
+/* the pin id for what a hit draws: a switch is its own id, a background tile "fxbg:<n>" is "bg:<key>", a tab "tab:<name>" */
+static std::wstring pin_id_of(const Hit &h) {
+    if (h.kind == H_TAB) return L"tab:" + h.id;
+    if (h.kind != H_BUTTON) return h.id;
+    if (h.id.rfind(L"fxbg:", 0) == 0) {
+        int n = _wtoi(h.id.c_str() + 5);
+        return n > 0 && n < NK(BG_K) ? L"bg:" + widen(BG_K[n]) : L"";
+    }
+    if (h.id.rfind(L"pin:", 0) == 0) return h.id.substr(h.id.find(L':', 4) + 1);
+    return h.id;
+}
+static void pins_save();
 static std::vector<std::wstring> &pins() {
     if (!g_pins_loaded) {
         g_pins_loaded = true;
-        std::wstring s = ini_get(L"Pins", L"mirror,nudge");
+        std::wstring s = ini_get(L"Pins", L"");
         size_t a = 0;
         while (a <= s.size()) {
             size_t b = s.find(L',', a);
@@ -34,6 +65,15 @@ static std::vector<std::wstring> &pins() {
             std::wstring id = s.substr(a, b - a);
             if (!id.empty() && pin_known(id) && std::find(g_pins.begin(), g_pins.end(), id) == g_pins.end()) g_pins.push_back(id);
             a = b + 1;
+        }
+        if (ini_get(L"PinsSeeded", L"0") != L"1") { /* once: the defaults first, then what was pinned before, up to the cap */
+            std::vector<std::wstring> v(std::begin(PIN_DEFAULTS), std::end(PIN_DEFAULTS));
+            for (auto &p : g_pins)
+                if (std::find(v.begin(), v.end(), p) == v.end()) v.push_back(p);
+            if (v.size() > PIN_CAP) v.resize(PIN_CAP);
+            g_pins = v;
+            pins_save();
+            ini_put(L"PinsSeeded", L"1");
         }
     }
     return g_pins;
@@ -50,6 +90,7 @@ static void pin_toggle(const std::wstring &id) {
     std::wstring label;
     pin_known(id, &label);
     if (it != v.end()) { v.erase(it); set_msg(L"Unpinned " + label + L"."); }
+    else if (v.size() >= PIN_CAP) { set_msg(L"Up to 10 pins: unpin one first (its X).", true); return; }
     else { v.push_back(id); set_msg(L"Pinned " + label + L": it is on the preview and the tray menu now."); }
     pins_save();
 }
@@ -58,20 +99,51 @@ static bool pin_on(const std::wstring &id) {
     if (id == L"follow") return g_follow;
     if (id == L"privacy") return g_privacy;
     if (id == L"guard") return g_guard_on;
-    if (id == L"fx:eyes") { std::lock_guard<std::mutex> l(g_fxsmx); return g_fxs.eyes; }
+    if (id == L"coach") return g_coach_on;
+    if (id == L"coachvoice") return g_coach_voice;
+    if (id == L"fx:detect") { std::lock_guard<std::mutex> l(g_fxsmx); return g_fx_detect; }
+    FxSettings s = fxs_eff(); /* what the effect tabs show */
+    if (id == L"fx:eyes") return s.eyes;
+    if (id == L"fx:metrics") return s.skinMetrics;
+    if (id.rfind(L"bg:", 0) == 0) return widen(s.bg) == id.substr(3);
+    for (int i = 0; i < 8; i++)
+        if (id == L"fxg:" + widen(GEST_K[i])) return *gest_flag(s, i);
     return false;
 }
 static void pin_run(const std::wstring &id) {
     PinKind k = PIN_ACTION;
     if (!pin_known(id, nullptr, &k)) return;
-    if (k == PIN_SWITCH) flip_switch(id);
+    if (id == L"coach") button(L"coach:go");
+    else if (id.rfind(L"bg:", 0) == 0) { /* a background chip: on picks it, on again goes back to none */
+        std::string b = narrow(id.substr(3));
+        fx_edit([b](FxSettings &s) { s.bg = s.bg == b ? "none" : b; });
+    } else if (k == PIN_SWITCH) flip_switch(id);
     else if (k == PIN_ACTION) button(id);
     else { g_tab = id.substr(4); g_scroll = 0; window_show(); }
     InvalidateRect(g_wnd, NULL, FALSE);
     if (g_mini) InvalidateRect(g_mini, NULL, FALSE);
 }
 
-/* ---------- the pin chips (preview and mini popup) ---------- */
+/* ---------- the one pin row (preview and mini popup) ---------- */
+/* The hover card on the pin badge: how pinning works, in four steps (as the Mac's PinHelp). Drawn above the row. */
+static void pin_help(HDC d, RECT badge) {
+    static const wchar_t *const R[][2] = {
+        {L"PIN", L"Right-click any switch, background or tab > Pin to screen (up to 10)"},
+        {L"TURN ON", L"Click a chip: it turns green"},
+        {L"TURN OFF", L"Click a green chip again"},
+        {L"UNPIN", L"Click its X, or right-click > Unpin from screen"},
+    };
+    int w = S(320), row = S(34), h = S(34) + 4 * row;
+    RECT c = {badge.left, badge.top - S(8) - h, badge.left + w, badge.top - S(8)};
+    angular(d, c, C_SURFACE, C_NEON, 1, 8);
+    text(d, L"PINNED FEATURES", {c.left + S(12), c.top + S(8), c.right - S(12), c.top + S(26)}, f_monob, C_NEON);
+    int y = c.top + S(32);
+    for (auto &r : R) {
+        text(d, r[0], {c.left + S(12), y, c.left + S(92), y + S(16)}, f_monob, C_TEXT);
+        text(d, r[1], {c.left + S(92), y, c.right - S(12), y + row}, f_small, C_SECOND, DT_LEFT | DT_WORDBREAK);
+        y += row;
+    }
+}
 static int pins_row(HDC d, int x, int y, int right, bool arrange_button) {
     auto &v = pins();
     if (arrange_button && !v.empty()) {
@@ -80,7 +152,13 @@ static int pins_row(HDC d, int x, int y, int right, bool arrange_button) {
         outline_button(d, {right - bw, y, right, y + S(28)}, l, g_pins_arrange ? C_NEON : C_SECOND, true, L"pins:arrange");
         right -= bw + S(8);
     }
-    if (v.empty()) { text(d, L"Right-click a switch or tab to pin it", {x + S(6), y, right, y + S(28)}, f_small, C_SECOND); return y + S(28); }
+    /* the pin badge starts the row; hovering it shows the help card */
+    RECT badge = {x, y, x + S(30), y + S(28)};
+    bool help = hover(badge);
+    angular(d, badge, C_RAISED, help ? C_NEON : C_BORDER, 1, 6);
+    text(d, L"\xD83D\xDCCC", badge, f_monob, help ? C_NEON : C_SECOND, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    x = badge.right + S(8);
+    if (v.empty()) text(d, L"Right-click a switch, background or tab > Pin to screen", {x, y, right, y + S(28)}, f_small, C_SECOND, DT_VCENTER | DT_SINGLELINE);
     for (size_t i = 0; i < v.size(); i++) {
         std::wstring label;
         PinKind k = PIN_ACTION;
@@ -98,6 +176,7 @@ static int pins_row(HDC d, int x, int y, int right, bool arrange_button) {
         g_hits.push_back({xr, H_BUTTON, L"pin:x:" + v[i], "", 0, 0, {}});
         x = xr.right + S(8);
     }
+    if (help) pin_help(d, badge);
     return y + S(28);
 }
 static void mini_close();
@@ -120,12 +199,10 @@ static void pin_menu_at(HWND w, POINT p) {
     for (size_t i = g_hits.size(); i-- > 0;) {
         Hit &h = g_hits[i];
         if (!PtInRect(&h.r, p)) continue;
-        std::wstring id = h.kind == H_TAB ? L"tab:" + h.id : h.id;
-        if (h.kind == H_BUTTON && id.rfind(L"pin:", 0) == 0) id = id.substr(id.find(L':', 4) + 1);
-        std::wstring label;
-        if (!pin_known(id, &label)) return;
+        std::wstring id = pin_id_of(h);
+        if (!pin_known(id)) return;
         HMENU mn = CreatePopupMenu();
-        AppendMenuW(mn, MF_STRING, 1, ((pinned(id) ? L"Unpin " : L"Pin ") + label).c_str());
+        AppendMenuW(mn, MF_STRING, 1, pinned(id) ? L"Unpin from screen" : L"Pin to screen");
         POINT s = p;
         ClientToScreen(w, &s);
         int c = TrackPopupMenu(mn, TPM_RETURNCMD | TPM_RIGHTBUTTON, s.x, s.y, 0, w, NULL);

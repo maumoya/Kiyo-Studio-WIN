@@ -47,5 +47,5 @@ jobs:
           $p = Start-Process ./kiyo-studio.exe -ArgumentList '--version' -PassThru -Wait
           if ($p.ExitCode -ne 0) { throw "kiyo-studio --version exit $($p.ExitCode)" }
           $v = Get-Content kiyo-studio.version -Raw
-          if ($v -notmatch '^0\.6\.0 terms 2') { throw "unexpected version line: $v" }
+          if ($v -notmatch '^0\.6\.1 terms 2') { throw "unexpected version line: $v" }
           Write-Output $v
