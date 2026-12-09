@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Kiyo Studio 0.6.1: pin any feature, as Mac PR #53. Right-click any switch (Mirror, Follow me, Eye contact,
+  Detection, Skin metrics, the 8 gestures, Screen coach, Talk) or background tile > Pin to screen (Unpin from screen
+  when pinned). Pinnable: 5 switches to 17 switches + 4 backgrounds (plus actions and tabs, as before). The
+  quick-switch chips and the pins row are one row that starts with a pin badge; hover it for a help card (pin, turn
+  on, turn off, unpin). Turn on a gesture from the preview: 3 clicks to 1. Rows under the picture with no effect on:
+  2 to 1. The old quick switches are default pins (mirror, fx:eyes, follow, bg:blur, coach), added once
+  (`PinsSeeded=1` in `%USERPROFILE%\.kiyo-studio`), ahead of your existing pins, cap 10.
 - Kiyo Studio 0.6.0: tray click model and favorites. One click on the tray icon opens a mini popup after the
   double-click time (live preview, favorites, OPEN STUDIO; it closes when it loses focus); a double-click opens
   Studio; a right-click shows only your favorites; Shift+right-click shows the full 0.5 menu. Right-click any switch
