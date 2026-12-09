@@ -54,7 +54,7 @@
 #pragma comment(lib, "winmm.lib")
 #pragma comment(lib, "winhttp.lib")
 
-#define APP_VERSION L"0.5.0"
+#define APP_VERSION L"0.6.0"
 #define IDR_TERMS 101
 #define WM_APP_FRAME (WM_APP + 1)
 #define WM_APP_LINE (WM_APP + 2)
@@ -67,6 +67,9 @@
 #define TIMER_DEBOUNCE 1
 #define TIMER_TICK 2
 #define TIMER_SHAKE 3
+#define TIMER_TRAYCLICK 5 /* one tray click waits a double-click time, then opens the mini popup */
+#define TIMER_MINI 6      /* the mini popup repaints its preview */
+#define WM_APP_MINICLOSE (WM_APP + 10)
 #define WM_APP_UPDATE (WM_APP + 9)  /* wp: 1 newer release, 0 up to date, 2 failed; lp: manual check */
 #define BUNDLE_VERSION L"0.5.0"    /* the release tag this build belongs to */
 
@@ -122,6 +125,8 @@ static double g_fps = 0;
 static std::atomic<bool> g_cap_run{false}, g_frame_posted{false};
 static std::thread g_cap;
 static std::wstring g_cap_err;
+static HWND g_mini;                     /* the tray mini popup, when open */
+static bool g_tray_dbl;                 /* eat the button-up that follows a tray double-click */
 static bool g_paused = false;           /* camera handed to kiyoctl (straight, autofocus) */
 static std::wstring g_pause_why;
 
@@ -475,7 +480,7 @@ static void preview_stop() {
 
 static void preview_start() {
     if (g_privacy) return; /* camera off: the Razer camera stays closed */
-    if (g_wnd && !IsWindowVisible(g_wnd)) return; /* hidden to the tray: keep the camera closed */
+    if (g_wnd && !IsWindowVisible(g_wnd) && !(g_mini && IsWindowVisible(g_mini))) return; /* hidden to the tray: keep the camera closed */
     preview_stop();
     g_cap_run = true;
     g_cap = std::thread(capture_loop, g_usb);
@@ -1329,6 +1334,9 @@ static void switch_row(Flow &in, const wchar_t *label, const wchar_t *sub, bool 
     in.y += S(38);
 }
 
+static void installed_card(Flow &f);
+static int pins_row(HDC d, int x, int y, int right, bool arrange_button);
+
 static void tab_app(Flow &f) {
     section(f, L"Use in calls");
     card(f, [](Flow &in) {
@@ -1372,6 +1380,7 @@ static void tab_app(Flow &f) {
         outline_button(in.d, {in.x, in.y, in.x + bw, in.y + S(26)}, l, vc_inst ? C_SECOND : C_NEON, true, vc_inst ? L"vcam:uninstall" : L"vcam:install");
         in.y += S(34);
     });
+    installed_card(f);
     app_x(f);
     auto bl = backup_list();
     section(f, L"Backups", L"last " + std::to_wstring(bl.size()));
@@ -1497,7 +1506,7 @@ static void paint_preview(HDC d, RECT pr) {
     for (int x = pr.left; x < pr.right; x += S(28)) line(d, x, pr.top, x, pr.bottom, C_GRID);
     for (int y = pr.top; y < pr.bottom; y += S(28)) line(d, pr.left, y, pr.right, y, C_GRID);
     int pad = S(18);
-    int aw = pr.right - pr.left - 2 * pad, ah = pr.bottom - pr.top - 2 * pad - S(44);
+    int aw = pr.right - pr.left - 2 * pad, ah = pr.bottom - pr.top - 2 * pad - S(84);
     int w = aw, h = aw * 9 / 16;
     if (h > ah) { h = ah; w = ah * 16 / 9; }
     RECT pic = {pr.left + (pr.right - pr.left - w) / 2, pr.top + pad, 0, 0};
@@ -1613,6 +1622,7 @@ static void paint_preview(HDC d, RECT pr) {
         g_hits.push_back({r, H_BUTTON, c.second, "", 0, 0, {}});
         x += bw + S(8);
     }
+    pins_row(d, pic.left, y + S(36), pic.right, true); /* favorites: right-click a switch or tab to pin it */
     if (chips.empty()) text(d, L"Mirror flips this preview only, as on the Mac.", {x + S(6), y, pic.right, y + S(28)}, f_small, C_SECOND);
 }
 
@@ -1645,6 +1655,9 @@ static void paint_terms(HDC d, RECT c) {
 
 #include "studio-x.inc"
 #include "studio-fx-ui.inc"
+static void button(const std::wstring &id);
+static void flip_switch(const std::wstring &id);
+#include "studio-pins.inc"
 
 static void paint(HDC d, RECT c) {
     g_hits.clear();
@@ -1885,7 +1898,7 @@ static void update_check(bool manual) {
 }
 
 static void button(const std::wstring &id) {
-    if (button_x(id) || fx_button(id)) { InvalidateRect(g_wnd, NULL, FALSE); return; }
+    if (pins_button(id) || inst_button(id) || button_x(id) || fx_button(id)) { InvalidateRect(g_wnd, NULL, FALSE); return; }
     if (id == L"refresh") { refresh(); set_msg(L"Reading the camera\x2026"); }
     else if (id == L"fx:reset") { for (int i = 0; i < FX_N; i++) g_fxv[i] = FX_DEFS[i].def; g_light = g_overlay = 0; fx_save(); }
     else if (id == L"fx:sliders") { for (int i = 0; i < FX_N; i++) g_fxv[i] = FX_DEFS[i].def; fx_save(); }
@@ -1946,6 +1959,23 @@ static void button(const std::wstring &id) {
     InvalidateRect(g_wnd, NULL, FALSE);
 }
 
+static void flip_switch(const std::wstring &id) {
+    if (switch_x(id) || fx_switch(id)) {}
+    else if (id == L"mirror") { g_mirror = !g_mirror; reg_put(L"Mirror", g_mirror); }
+    else if (id == L"updatedaily") {
+        g_update_daily = !g_update_daily;
+        reg_put(L"UpdateDaily", g_update_daily);
+        if (g_update_daily) update_check(false);
+    } else if (id == L"tray") {
+        g_tray = !g_tray;
+        reg_put(L"TrayIcon", g_tray);
+        tray_apply(g_tray);
+        set_msg(g_tray ? L"Tray icon on." : L"Tray icon off.");
+    } else if (id == L"startup") {
+        if (startup_set(!g_startup)) { g_startup = startup_get(); set_msg(g_startup ? L"Kiyo Studio starts with Windows." : L"Kiyo Studio no longer starts with Windows."); }
+        else set_msg(L"Could not change the startup setting.", true);
+    }
+}
 static void click(POINT p) {
     for (size_t i = g_hits.size(); i-- > 0;) {
         Hit &h = g_hits[i];
@@ -1965,23 +1995,7 @@ static void click(POINT p) {
             set_msg(L"Controls now drive camera " + h.id + L".");
             break;
         }
-        case H_SWITCH:
-            if (switch_x(h.id) || fx_switch(h.id)) {}
-            else if (h.id == L"mirror") { g_mirror = !g_mirror; reg_put(L"Mirror", g_mirror); }
-            else if (h.id == L"updatedaily") {
-                g_update_daily = !g_update_daily;
-                reg_put(L"UpdateDaily", g_update_daily);
-                if (g_update_daily) update_check(false);
-            } else if (h.id == L"tray") {
-                g_tray = !g_tray;
-                reg_put(L"TrayIcon", g_tray);
-                tray_apply(g_tray);
-                set_msg(g_tray ? L"Tray icon on." : L"Tray icon off.");
-            } else if (h.id == L"startup") {
-                if (startup_set(!g_startup)) { g_startup = startup_get(); set_msg(g_startup ? L"Kiyo Studio starts with Windows." : L"Kiyo Studio no longer starts with Windows."); }
-                else set_msg(L"Could not change the startup setting.", true);
-            }
-            break;
+        case H_SWITCH: flip_switch(h.id); break;
         case H_PROFILE: profile_menu(); break;
         }
         InvalidateRect(g_wnd, NULL, FALSE);
@@ -2026,6 +2040,46 @@ static void link_register(const std::wstring &exe) {
     RegCloseKey(k);
 }
 
+/* Shift+right-click on the tray icon: every option (the 0.5 menu) */
+static void tray_full_menu(HWND w) {
+    HMENU mn = CreatePopupMenu();
+    AppendMenuW(mn, MF_STRING, 1, L"Open Kiyo Studio");
+    AppendMenuW(mn, MF_SEPARATOR, 0, NULL);
+    AppendMenuW(mn, MF_STRING | (g_mirror ? MF_CHECKED : 0), 3, L"Mirror preview");
+    AppendMenuW(mn, MF_STRING | (fx_changed() || g_light || g_overlay ? 0 : MF_GRAYED), 4, L"No effects");
+    AppendMenuW(mn, MF_STRING, 6, L"Nudge");
+    AppendMenuW(mn, MF_STRING | (g_privacy ? MF_CHECKED : 0), 7, L"Camera off (Ctrl+Alt+K)");
+    bool cam = !g_ctl.empty() && !g_paused;
+    AppendMenuW(mn, MF_STRING | (cam ? 0 : MF_GRAYED), 5, L"Straight lens (197)");
+    HMENU zm = CreatePopupMenu();
+    Ctl *z = ctl("zoom-abs");
+    const int zs[] = {100, 110, 120, 140};
+    for (int i = 0; i < 4; i++) {
+        wchar_t b[16];
+        swprintf(b, 16, L"%.1f\x00D7", zs[i] / 100.0);
+        bool ok = z && zs[i] >= z->min && zs[i] <= z->max;
+        AppendMenuW(zm, MF_STRING | (ok ? 0 : MF_GRAYED) | (z && z->value == zs[i] ? MF_CHECKED : 0), 10 + i, b);
+    }
+    AppendMenuW(mn, MF_POPUP | (z ? 0 : MF_GRAYED), (UINT_PTR)zm, L"Zoom");
+    AppendMenuW(mn, MF_SEPARATOR, 0, NULL);
+    AppendMenuW(mn, MF_STRING, 2, L"Quit");
+    POINT p;
+    GetCursorPos(&p);
+    SetForegroundWindow(w);
+    int c = TrackPopupMenu(mn, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_NONOTIFY, p.x, p.y, 0, w, NULL);
+    DestroyMenu(mn);
+    PostMessageW(w, WM_NULL, 0, 0);
+    if (c == 1) window_show();
+    else if (c == 2) DestroyWindow(w);
+    else if (c == 3) { g_mirror = !g_mirror; reg_put(L"Mirror", g_mirror); }
+    else if (c == 4) button(L"fx:reset");
+    else if (c == 5) button(L"straight");
+    else if (c == 6) nudge();
+    else if (c == 7) enqueue(L"privacy toggle --via tray");
+    else if (c >= 10 && c <= 13) button(L"zoom:" + std::to_wstring(zs[c - 10]));
+    InvalidateRect(w, NULL, FALSE);
+}
+
 /* ---------- window ---------- */
 static LRESULT CALLBACK wndproc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
     if (g_taskbar_created && m == g_taskbar_created) { /* explorer restarted: put the icon back */
@@ -2037,43 +2091,19 @@ static LRESULT CALLBACK wndproc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
     case WM_CREATE: g_wnd = w; return 0;
     case WM_APP_REOPEN: window_show(); return 0;
     case WM_APP_TRAY:
-        if (LOWORD(lp) == WM_LBUTTONUP || LOWORD(lp) == WM_LBUTTONDBLCLK) window_show();
-        else if (LOWORD(lp) == WM_RBUTTONUP || LOWORD(lp) == WM_CONTEXTMENU) {
-            HMENU mn = CreatePopupMenu();
-            AppendMenuW(mn, MF_STRING, 1, L"Open Kiyo Studio");
-            AppendMenuW(mn, MF_SEPARATOR, 0, NULL);
-            AppendMenuW(mn, MF_STRING | (g_mirror ? MF_CHECKED : 0), 3, L"Mirror preview");
-            AppendMenuW(mn, MF_STRING | (fx_changed() || g_light || g_overlay ? 0 : MF_GRAYED), 4, L"No effects");
-            AppendMenuW(mn, MF_STRING, 6, L"Nudge");
-            AppendMenuW(mn, MF_STRING | (g_privacy ? MF_CHECKED : 0), 7, L"Camera off (Ctrl+Alt+K)");
-            bool cam = !g_ctl.empty() && !g_paused;
-            AppendMenuW(mn, MF_STRING | (cam ? 0 : MF_GRAYED), 5, L"Straight lens (197)");
-            HMENU zm = CreatePopupMenu();
-            Ctl *z = ctl("zoom-abs");
-            const int zs[] = {100, 110, 120, 140};
-            for (int i = 0; i < 4; i++) {
-                wchar_t b[16];
-                swprintf(b, 16, L"%.1f\x00D7", zs[i] / 100.0);
-                bool ok = z && zs[i] >= z->min && zs[i] <= z->max;
-                AppendMenuW(zm, MF_STRING | (ok ? 0 : MF_GRAYED) | (z && z->value == zs[i] ? MF_CHECKED : 0), 10 + i, b);
-            }
-            AppendMenuW(mn, MF_POPUP | (z ? 0 : MF_GRAYED), (UINT_PTR)zm, L"Zoom");
-            AppendMenuW(mn, MF_SEPARATOR, 0, NULL);
-            AppendMenuW(mn, MF_STRING, 2, L"Quit");
-            POINT p;
-            GetCursorPos(&p);
-            SetForegroundWindow(w);
-            int c = TrackPopupMenu(mn, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_NONOTIFY, p.x, p.y, 0, w, NULL);
-            DestroyMenu(mn);
-            PostMessageW(w, WM_NULL, 0, 0);
-            if (c == 1) window_show();
-            else if (c == 2) DestroyWindow(w);
-            else if (c == 3) { g_mirror = !g_mirror; reg_put(L"Mirror", g_mirror); }
-            else if (c == 4) button(L"fx:reset");
-            else if (c == 5) button(L"straight");
-            else if (c == 6) nudge();
-            else if (c == 7) enqueue(L"privacy toggle --via tray");
-            else if (c >= 10 && c <= 13) button(L"zoom:" + std::to_wstring(zs[c - 10]));
+        if (LOWORD(lp) == WM_LBUTTONUP) {
+            if (g_tray_dbl) g_tray_dbl = false;
+            else SetTimer(w, TIMER_TRAYCLICK, GetDoubleClickTime(), NULL);
+        } else if (LOWORD(lp) == WM_LBUTTONDBLCLK) {
+            KillTimer(w, TIMER_TRAYCLICK);
+            g_tray_dbl = true;
+            mini_close();
+            window_show();
+        } else if (LOWORD(lp) == WM_RBUTTONUP || LOWORD(lp) == WM_CONTEXTMENU) {
+            KillTimer(w, TIMER_TRAYCLICK);
+            mini_close();
+            if (GetKeyState(VK_SHIFT) < 0) tray_full_menu(w);
+            else tray_fav_menu(w);
             InvalidateRect(w, NULL, FALSE);
         }
         return 0;
@@ -2112,7 +2142,11 @@ static LRESULT CALLBACK wndproc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
         return 0;
     }
     case WM_APP_FRAME:
-    case WM_APP_PREVIEW: InvalidateRect(w, NULL, FALSE); return 0;
+    case WM_APP_PREVIEW:
+        InvalidateRect(w, NULL, FALSE);
+        if (g_mini) InvalidateRect(g_mini, NULL, FALSE);
+        return 0;
+    case WM_APP_MINICLOSE: mini_close(); return 0;
     case WM_APP_LINE: {
         std::wstring *s = (std::wstring *)lp;
         set_msg(*s, wp != 0);
@@ -2181,6 +2215,7 @@ static LRESULT CALLBACK wndproc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
         return 0;
     case WM_TIMER:
         if (wp == TIMER_X) { x_tick(); return 0; }
+        if (wp == TIMER_TRAYCLICK) { KillTimer(w, TIMER_TRAYCLICK); mini_open(); return 0; }
         if (wp == TIMER_DEBOUNCE) { KillTimer(w, TIMER_DEBOUNCE); flush_pending(); }
         if (wp == TIMER_SHAKE) {
             if (GetTickCount64() >= g_shake_until) KillTimer(w, TIMER_SHAKE);
@@ -2216,6 +2251,7 @@ static LRESULT CALLBACK wndproc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
     }
     case WM_MOUSELEAVE: g_mouse = {-1, -1}; InvalidateRect(w, NULL, FALSE); return 0;
     case WM_LBUTTONDOWN: click({GET_X_LPARAM(lp), GET_Y_LPARAM(lp)}); return 0;
+    case WM_RBUTTONUP: if (!g_terms_open) pin_menu_at(w, {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)}); return 0;
     case WM_LBUTTONUP:
         if (g_drag >= 0) { g_drag = -1; g_drag_ctl.clear(); ReleaseCapture(); InvalidateRect(w, NULL, FALSE); }
         return 0;
@@ -2231,6 +2267,7 @@ static LRESULT CALLBACK wndproc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
         return 0;
     }
     case WM_DESTROY:
+        mini_close();
         tray_apply(false);
         g_quit = true;
         g_jcv.notify_all();
