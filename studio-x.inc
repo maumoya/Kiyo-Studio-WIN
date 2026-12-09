@@ -6,6 +6,13 @@ static void set_control(const std::string &name, long v);
 #define TIMER_X 4
 
 static void say_line(const std::wstring &s);
+/* GAMER lives in studio-gamer.inc (included right after this file) */
+static void gamer_card(Flow &f);
+static bool gamer_switch(const std::wstring &id);
+static bool gamer_button(const std::wstring &id);
+static void gamer_tick();
+static void gamer_start();
+static void gamer_quit();
 
 /* ---------- camera off (privacy) ---------- */
 static std::thread g_pv_feed;
@@ -684,6 +691,7 @@ static void app_x(Flow &f) {
     card(f, [](Flow &in) {
         switch_row(in, L"Camera off (privacy)", L"Apps get a \"Camera off\" picture. Ctrl+Alt+K or the tray.", g_privacy, L"privacy");
     }, g_privacy);
+    gamer_card(f);
     section(f, L"Guard", g_guard_proc ? L"watching" : L"off");
     card(f, [](Flow &in) {
         switch_row(in, L"Tell me when an app opens the camera", L"kiyoctl guard --notify, while Studio runs.", g_guard_on, L"guard");
@@ -726,6 +734,7 @@ static void app_x(Flow &f) {
 
 /* ---------- clicks and the clock ---------- */
 static bool switch_x(const std::wstring &id) {
+    if (gamer_switch(id)) return true;
     if (id == L"follow") { g_follow = !g_follow; reg_put(L"Follow", g_follow ? 1 : 0); set_msg(g_follow ? L"Follow me on." : L"Follow me off."); return true; }
     if (id == L"privacy") { enqueue(g_privacy ? L"privacy off --via studio" : L"privacy on --via studio"); return true; }
     if (id == L"coachvoice") { g_coach_voice = !g_coach_voice; reg_put(L"CoachVoice", g_coach_voice ? 1 : 0); return true; }
@@ -740,6 +749,7 @@ static bool switch_x(const std::wstring &id) {
 }
 static bool button_x(const std::wstring &id) {
     auto starts = [&id](const wchar_t *p) { return id.rfind(p, 0) == 0; };
+    if (starts(L"gamer:")) return gamer_button(id);
     if (starts(L"pro:")) {
         size_t c = id.find(L':', 4);
         std::wstring what = id.substr(4, c - 4);
@@ -839,6 +849,7 @@ static void x_tick() {
     }
     cmp_tick();
     coach_tick();
+    gamer_tick();
     if (g_guard_on && g_guard_proc && WaitForSingleObject(g_guard_proc, 0) == WAIT_OBJECT_0) { guard_stop(); g_guard_on = false; set_msg(L"kiyoctl guard stopped.", true); }
     if (g_test_state || g_cmp_state || g_coach_on || g_follow || (g_tab == L"APP")) InvalidateRect(g_wnd, NULL, FALSE);
 }
@@ -861,10 +872,12 @@ static void x_start() {
     g_fxe = fxe_new();
     fxx_load();
     g_ml = std::thread(ml_loop);
+    gamer_start();
 }
 static void x_quit() {
     KillTimer(g_wnd, TIMER_X);
     UnregisterHotKey(g_wnd, 1);
+    gamer_quit();
     guard_stop();
     if (g_pv_feed.joinable()) g_pv_feed.join();
     if (g_ml.joinable()) g_ml.join();

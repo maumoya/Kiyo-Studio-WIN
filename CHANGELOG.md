@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Kiyo Studio 0.6.3: GAMER, built from `docs/GAMER-PLAN.md`. New `gamer.h` (never list, keep list, journal,
+  BELOW_NORMAL + EcoQoS, exact restore), `studio-gamer.inc` (header chip with hover list, APP > Gamer card, pin,
+  Ctrl+Alt+G, foreground hook only while on, full screen or My games detection, restore on quit, sign-out and crash),
+  `kiyoctl gamer on|off|status|stats|restore` and a `kiyoctl watch` safety net that replays the journal within 2 s
+  if Studio dies. Before / after: GAMER tests 0 to 43 (`test_gamer`, real child processes, no admin); a full sweep
+  of the process list 38 to 70 ms (MSI, 5 sweeps, max 70 ms), run once at game start and every 10 s while a game is
+  in front; GAMER off: no hook, no timer, 0 sweeps. Restore only puts a process back if its start time still
+  matches and its priority is still BELOW_NORMAL (a PID reused by Windows, or a change you made, is left alone).
+  The FPS keep-or-cut run (+3%) is still to be measured on a real game.
+
 - Plan: GAMER setting (`docs/GAMER-PLAN.md`), plan only, no app code. Covers how a running game is detected, what gets
   lowered (`SetPriorityClass` BELOW_NORMAL + EcoQoS), the never list (system, security, Kiyo), safety (easy off,
   restore on exit, crash journal replayed by KiyoctlWatch), the overhead budget (off: 0; game running: < 0.3% of one

@@ -7,6 +7,8 @@ $script:fail = 0
 function ok($name, $got, $want) {
   if ("$got" -eq "$want") { "ok   $name" } else { "FAIL ${name}: got '$got', want '$want'"; $script:fail = 1 }
 }
+$G = Join-Path $PSScriptRoot 'test_gamer.exe'   # GAMER needs no camera: run it first
+if (Test-Path $G) { & $G; ok 'test_gamer' $LASTEXITCODE 0 }
 & $K list *> $null
 if ($LASTEXITCODE -ne 0) { 'no camera plugged in, nothing to test'; exit 1 }
 & $K save $T > $null

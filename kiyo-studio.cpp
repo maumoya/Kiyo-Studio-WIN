@@ -54,7 +54,7 @@
 #pragma comment(lib, "winmm.lib")
 #pragma comment(lib, "winhttp.lib")
 
-#define APP_VERSION L"0.6.2"
+#define APP_VERSION L"0.6.3"
 #define IDR_TERMS 101
 #define WM_APP_FRAME (WM_APP + 1)
 #define WM_APP_LINE (WM_APP + 2)
@@ -1676,6 +1676,7 @@ static void paint_terms(HDC d, RECT c) {
 }
 
 #include "studio-x.inc"
+#include "studio-gamer.inc"
 #include "studio-fx-ui.inc"
 static void button(const std::wstring &id);
 static void flip_switch(const std::wstring &id);
@@ -1702,6 +1703,7 @@ static void paint(HDC d, RECT c) {
     RECT pr = {S(170), top / 2 - S(12), S(170) + pw, top / 2 + S(12)};
     angular(d, pr, vc_on ? hex(0x10220C) : hex(0x2A0E11), vc_on ? C_NEON : C_DANGER, 1, 5);
     text(d, pill, pr, f_monob, vc_on ? C_NEON : C_DANGER, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    gamer_chip(d, pr.right + S(10), top);
     {
         struct HB { const wchar_t *l, *id; COLORREF c; bool en; };
         HB hb[] = {{g_pins_arrange ? L"DONE" : L"ARRANGE", L"pins:arrange", g_pins_arrange ? C_NEON : C_SECOND, true},
@@ -1793,6 +1795,7 @@ static void paint(HDC d, RECT c) {
     text(d, g_msg, {S(16), ft.top, c.right - disc, ft.bottom}, f_mono, g_msg_bad ? C_DANGER : C_NEON, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
     text(d, L"Unofficial. Not affiliated with or endorsed by Razer Inc.", {c.right - disc, ft.top, c.right - S(16), ft.bottom}, f_small, C_SECOND,
          DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+    gamer_tip(d);
 }
 
 /* ---------- actions ---------- */
@@ -2247,12 +2250,20 @@ static LRESULT CALLBACK wndproc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
     }
     case WM_HOTKEY:
         if (wp == 1) enqueue(L"privacy toggle --via hotkey");
+        if (wp == 2) gamer_switch(L"gamer");
+        return 0;
+    case WM_APP_GAMER:
+        gamer_ended(wp);
+        return 0;
+    case WM_ENDSESSION:
+        if (wp) gamer_quit(); /* sign-out or shutdown: put every app back before Windows ends us */
         return 0;
     case WM_APP_X:
         x_msg(wp, lp);
         return 0;
     case WM_TIMER:
         if (wp == TIMER_X) { x_tick(); return 0; }
+        if (gamer_timer(wp)) return 0;
         if (wp == TIMER_TRAYCLICK) { KillTimer(w, TIMER_TRAYCLICK); mini_open(); return 0; }
         if (wp == TIMER_DEBOUNCE) { KillTimer(w, TIMER_DEBOUNCE); flush_pending(); }
         if (wp == TIMER_SHAKE) {

@@ -31,6 +31,7 @@
 #include <string.h>
 #include <wchar.h>
 #include "parse.h"
+#include "gamer.h"
 
 #pragma comment(lib, "strmiids.lib")
 #pragma comment(lib, "ole32.lib")
@@ -983,6 +984,20 @@ static DWORD CALLBACK on_device(HCMNOTIFICATION h, PVOID ctx, CM_NOTIFY_ACTION a
     return ERROR_SUCCESS;
 }
 
+/* GAMER safety net: if Kiyo Studio dies while it has apps lowered, put them back within 2 s. */
+static int gamer_replay_if_orphan(void) {
+    wchar_t j[MAX_PATH];
+    gamer_home_path(j, MAX_PATH, L".kiyo-gamer-journal");
+    if (GetFileAttributesW(j) == INVALID_FILE_ATTRIBUTES || gamer_owner_alive(j)) return 0;
+    int n = gamer_replay(j);
+    printf("GAMER: Kiyo Studio is gone, put %d app(s) back to normal priority\n", n);
+    fflush(stdout);
+    return n;
+}
+static DWORD WINAPI gamer_net(LPVOID) {
+    for (;;) { gamer_replay_if_orphan(); Sleep(2000); }
+}
+
 static int cmd_watch(int vid, int pid, const char *file, int present) {
     W.vid = vid; W.pid = pid;
     profile_path(W.file, sizeof W.file, file);
@@ -1001,6 +1016,8 @@ static int cmd_watch(int vid, int pid, const char *file, int present) {
     if (present) printf("camera is plugged in, loading settings\n");
     fflush(stdout);
     if (present && InterlockedCompareExchange(&W.busy, 1, 0) == 0) reload(NULL);
+    HANDLE gt = CreateThread(NULL, 0, gamer_net, NULL, 0, NULL);
+    if (gt) CloseHandle(gt);
     for (;;) Sleep(INFINITE);
 }
 
@@ -1834,6 +1851,52 @@ static int cmd_privacy(int argc, char **argv) {
     return 0;
 }
 
+/* --- gamer: Kiyo Studio's GAMER setting. While a game is in front, Studio lowers other apps of this user to
+   BELOW_NORMAL + EcoQoS and puts them back when the game ends (gamer.h). kiyoctl switches it through the same ini
+   as privacy, reads Studio's status file, and can put every app back from the journal itself. --- */
+static int cmd_gamer(int argc, char **argv) {
+    const char *arg = argc > 0 ? argv[0] : "status";
+    char ini[MAX_PATH];
+    studio_ini(ini, sizeof ini);
+    wchar_t journal[MAX_PATH], status[MAX_PATH];
+    gamer_home_path(journal, MAX_PATH, L".kiyo-gamer-journal");
+    gamer_home_path(status, MAX_PATH, L".kiyo-gamer-status");
+    int on = (int)GetPrivateProfileIntA("studio", "Gamer", 0, ini);
+    if (!strcmp(arg, "on") || !strcmp(arg, "off")) {
+        on = !strcmp(arg, "on");
+        WritePrivateProfileStringA("studio", "Gamer", on ? "1" : "0", ini);
+        int back = 0;
+        if (!on && !gamer_owner_alive(journal)) back = gamer_replay(journal);
+        printf("GAMER is %s%s", on ? "ON" : "OFF", studio_running() ? "" : " (Kiyo Studio is closed; it applies at the next start)");
+        if (back) printf("; put %d app(s) back to normal", back);
+        printf("\n");
+        return 0;
+    }
+    if (!strcmp(arg, "restore")) {
+        if (gamer_owner_alive(journal)) {
+            WritePrivateProfileStringA("studio", "Gamer", "0", ini);
+            printf("GAMER: asked Kiyo Studio to put every app back (GAMER is now OFF)\n");
+            return 0;
+        }
+        printf("GAMER: put %d app(s) back to normal priority\n", gamer_replay(journal));
+        return 0;
+    }
+    if (strcmp(arg, "status") && strcmp(arg, "stats")) { fprintf(stderr, "kiyoctl: gamer takes on, off, status, stats or restore\n"); return 2; }
+    FILE *f = studio_running() ? _wfopen(status, L"r") : NULL;
+    if (!f) {
+        printf("GAMER: %s%s\n", on ? "ON" : "OFF", studio_running() ? "" : " (Kiyo Studio is closed)");
+        if (GetFileAttributesW(journal) != INVALID_FILE_ATTRIBUTES) printf("journal: apps still lowered; run: kiyoctl gamer restore\n");
+        return 0;
+    }
+    char line[1024];
+    while (fgets(line, sizeof line, f)) {
+        if (!strcmp(arg, "status") && strncmp(line, "state ", 6) && strncmp(line, "game ", 5) && strncmp(line, "lowered ", 8)) continue;
+        fputs(line, stdout);
+    }
+    fclose(f);
+    return 0;
+}
+
 /* --- allow: which apps may use a camera. Windows keeps this list itself (Settings > Privacy & security > Camera);
    kiyoctl shows it with each app's last use, and opens that page to change it. --- */
 static int cmd_allow(int argc, char **argv) {
@@ -1902,6 +1965,7 @@ static void usage(void) {
         "  kiyoctl save [file]          write the current settings (default %%USERPROFILE%%\\.kiyoctl)\n"
         "  kiyoctl load [file]          put saved settings back, e.g. after a replug\n"
         "  kiyoctl watch [file]         stay running and load them every time the camera is plugged in\n"
+        "                               (also puts GAMER apps back within 2 s if Kiyo Studio dies)\n"
         "  kiyoctl info                 model, zoom range (degrees wide), pan/tilt\n"
         "  kiyoctl models               the Razer Kiyo models kiyoctl knows\n"
         "  kiyoctl fov [wide|medium|narrow]  field of view through zoom\n"
@@ -1915,6 +1979,9 @@ static void usage(void) {
         "  kiyoctl guard [--notify]     log every camera plug, app start/stop and setting change\n"
         "  kiyoctl guard verify | log [n] | selftest [folder]  check the log chain, show it, check the install\n"
         "  kiyoctl privacy on|off|toggle|status  Kiyo Studio kill switch: apps get \"Camera off\"\n"
+        "  kiyoctl gamer on|off         Kiyo Studio GAMER: while a game runs, other apps get lower priority\n"
+        "  kiyoctl gamer status|stats   state, game, apps lowered (stats: sweep times too)\n"
+        "  kiyoctl gamer restore        put every lowered app back now (also after a crash)\n"
         "  kiyoctl allow [list]         apps and their camera permission (Windows' own list)\n"
         "  kiyoctl verify <SHA256SUMS> [folder]  check the installed files against a release\n\n"
         "  -d <n | vid:pid>             pick a camera (default: a Razer Kiyo, else the first)\n\n"
@@ -1934,6 +2001,7 @@ int main(int argc, char **argv) {
     }
     if (!strcmp(cmd, "verify")) return cmd_verify(argc - a, argv + a);
     if (!strcmp(cmd, "privacy")) return cmd_privacy(argc - a, argv + a);
+    if (!strcmp(cmd, "gamer")) return cmd_gamer(argc - a, argv + a);
     if (!strcmp(cmd, "allow")) return cmd_allow(argc - a, argv + a);
     if (!strcmp(cmd, "guard")) {
         if (FAILED(CoInitializeEx(NULL, COINIT_MULTITHREADED))) { fprintf(stderr, "kiyoctl: cannot start COM\n"); return 1; }
