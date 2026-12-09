@@ -46,6 +46,23 @@ static double unmasked(const u8 *p0, long w, long h, long row) {
     return sum / n;
 }
 
+/* The first glare mask, kept to show the text bug: it left out every point within 2 of any blown pixel. */
+static double old_mask(const u8 *p0, long w, long h, long row) {
+    double sum = 0, all = 0;
+    long n = 0, n_all = 0;
+    for (long y = h / 4; y < h * 3 / 4; y += 2)
+        for (long x = w / 4; x < w * 3 / 4; x += 2) {
+            const u8 *p = p0 + y * row;
+            int lap = 4 * p[x] - p[x - 1] - p[x + 1] - p[x - row] - p[x + row], near = 0;
+            for (long dy = -2; dy <= 2; dy++)
+                for (long dx = -2; dx <= 2; dx++) near |= p[dy * row + x + dx] >= KIYO_GLARE;
+            all += (double)lap * lap;
+            n_all++;
+            if (!near) { sum += (double)lap * lap; n++; }
+        }
+    return n * 4 >= n_all && n ? sum / n : all / n_all;
+}
+
 static float subject[W * H], glare[W * H];
 static u8 frame[W * H];
 
@@ -107,6 +124,35 @@ int main(void) {
     printf("grid %d %d %d | %d %d %d | %d %d %d\n", z[0], z[1], z[2], z[3], z[4], z[5], z[6], z[7], z[8]);
     if (z[0] != 0) { printf("FAIL: an all-glare zone should read 0\n"); fails++; }
     if (z[8] < 20) { printf("FAIL: a textured zone should read at least 20\n"); fails++; }
+
+    /* bright text (a BIOS screen): white strokes, 2 pixels wide, on blue, in focus at SUBJECT, plus the
+       screen's faint pixel texture, in focus at GLARE_AT. The strokes blow out (luma 255) but are thin, so they
+       are not glare: masking them leaves only the faint texture, and the score peaked on the wrong stop. */
+    {
+        static float text[W * H], grain[W * H], a[W * H], b[W * H];
+        for (int i = 0; i < W * H; i++) { text[i] = 0; grain[i] = (float)(60 + ((i % W) / 2 + (i / W) / 2) % 2 * 6); }
+        for (int y = 24; y < H - 24; y += 24)
+            for (int x = 20; x < W - 20; x++)
+                if ((x / 8) % 3 != 0) { /* words: a top bar and a stem every 8 pixels */
+                    text[y * W + x] = text[(y + 1) * W + x] = 340;
+                    if (x % 8 < 2) for (int k = 2; k < 10; k++) text[(y + k) * W + x] = 340;
+                }
+        int tbest_new = -1, tbest_old = -1;
+        double ttop_new = -1, ttop_old = -1;
+        for (int s = 0; s < STOPS; s++) {
+            memcpy(a, text, sizeof a);
+            memcpy(b, grain, sizeof b);
+            blur(a, 2 * abs(s - SUBJECT));
+            blur(b, 2 * abs(s - GLARE_AT));
+            for (int i = 0; i < W * H; i++) { float v = a[i] + b[i]; frame[i] = (u8)(v > 255 ? 255 : v); }
+            double v = sharpness_of(frame, W, H, W), o = old_mask(frame, W, H, W);
+            if (v > ttop_new) { ttop_new = v; tbest_new = s; }
+            if (o > ttop_old) { ttop_old = o; tbest_old = s; }
+        }
+        printf("bright text: blob mask peaks at stop %d, every-blown-pixel mask at %d (text sharp at %d)\n", tbest_new, tbest_old, SUBJECT);
+        if (tbest_old == SUBJECT) { printf("FAIL: the text scene should fool the every-blown-pixel mask (it no longer shows the bug)\n"); fails++; }
+        if (tbest_new != SUBJECT) { printf("FAIL: bright thin text is not glare; the score should peak where it is sharp\n"); fails++; }
+    }
 
     /* all glare: falls back to every point (no division by zero, a number comes out) */
     memset(frame, 255, sizeof frame);

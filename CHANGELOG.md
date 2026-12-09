@@ -2,8 +2,58 @@
 
 ## Unreleased
 
+- Kiyo Studio 0.6.0: tray click model and favorites. One click on the tray icon opens a mini popup after the
+  double-click time (live preview, favorites, OPEN STUDIO; it closes when it loses focus); a double-click opens
+  Studio; a right-click shows only your favorites; Shift+right-click shows the full 0.5 menu. Right-click any switch
+  or tab in Studio to pin or unpin it; the pins row under the preview has ARRANGE (move left) and an X on each chip.
+  Pins are stored in `%USERPROFILE%\.kiyo-studio` (`Pins=mirror,nudge` by default), not the registry. Flip a
+  favorite: about 4 clicks (open Studio, find the tab, click, close) to 2 (right-click, item). Open Studio: 1
+  double-click. The APP tab gets an INSTALLED PARTS card: UPDATE / REMOVE / UNINSTALL per part and UNINSTALL ALL with
+  a confirmation (No is the default). Blur stays off on Windows. Tested live on the MSI: single, double, right and
+  Shift+right tray clicks.
+- Anti-glare, ported from the Mac (6 of 6): glare is now a blown-out blob (a square 90% at luma 235 or more) plus a
+  rim, so thin bright text on a BIOS screen still counts (`test_sharp` bright-text scene: peaks at stop 2, the old
+  mask at 6). `kiyo-sharp` gives the median of 6 frames after 6 settle frames: 5 repeat reads on the MSI spread 0.6%
+  (was 33%). `autofocus` lands one step at a time on the first stop within 10% of the fine peak and refuses a flat
+  picture (live: 91% of the peak in 69 s). `preset screen` uses 1.5 ms (0.3 and 0.6 ms gave a black frame) and
+  takes `save` / `fresh`; a saved screen focus comes back in 1.8 s. Studio adds SAVE / LOAD SCREEN FOCUS.
+- Kiyo Studio 0.5.0: the Mac's video effects on Windows. Background blur, picture and scenes (studio, grid, sunset,
+  office; aurora, flow, bokeh, pulse), eye contact, skins (dog, cat, bunny, shades, crown, with ears, cute eyes and
+  tears on a pout), gestures (hearts, thumbs, peace, rock, wave, clap, confetti, with particles and shake), try-on
+  looks, skin metrics and the CHECK tab. Ported from Effects.swift and Looks.swift; runs five MediaPipe models
+  (Apache-2.0, see NOTICE) on the in-box Windows ML runtime. `tools/fetch-models.ps1` fetches and hash-checks them;
+  the release zip now carries it and `tools/onnxfix.exe`. LOOK AGE is a follow-up.
+- Effects speed at 1080p, live on the MSI: a pool of worker threads replaces 9 thread starts a frame; engine time
+  blur 12 to 7-8 ms, all on 4-20 to 6 ms. Opt-in perf log with `KIYO_PERF=1` (numbers only).
+- Effects fps in daylight: blur about 22 to 30 fps, all on about 18 to 28-30. The preview paint no longer holds the
+  frame lock while it scales 1080p (the capture thread waited 27 ms a frame). The blur mask follows movement: it now
+  updates 28 times a second (was 11), because the model thread wakes on each new frame.
+- Parity: 10 of 11 video effects (was 1 of 9 ML features). CI now runs `test_check --math` and builds `test_fx`.
+- Kiyo Studio 0.4.0: CAMERA > TEST (fps, dropped, format, bitrate, noise, score), COMPARE (5 s per camera) and
+  DEVICE (firmware, USB, driver), USB 2 warning, zoom spots 1-5, .cube LUTs, follow me and a face-aimed studio light
+  (Windows FaceDetector), COACH tab (Windows OcrEngine and SAPI voice), APP camera off (Ctrl+Alt+K), Guard switch,
+  VERIFY FILES, camera access list and a tab layout editor. Capture retries on YUY2 when MJPEG fails.
+- Studio speed at 1080p, live on the MSI: all effects on 8-9 fps to 29 fps (rows run on up to 8 cores), LUT only
+  24 to 31 fps (tetrahedral interpolation). No new libraries or models: in-box Windows APIs only.
+- Parity: 48 of 48 portable Mac features (was 33). `docs/PARITY.md` lists the 8 ML effects that need a model and why
+  none is shipped yet.
+- Virtual camera, opt-in (Windows 11): `kiyo-vcam.dll` adds a camera called "Kiyo Studio" that sends Studio's preview
+  with its picture effects (1280x720, 30 fps, not mirrored). You install it yourself with `install-vcam.ps1` or the
+  APP tab's INSTALL VIRTUAL CAMERA (Windows' own administrator prompt); `uninstall-vcam.ps1` removes it. README says
+  exactly what it registers. `test_vcam.exe` checks it without installing (28 checks).
 - Docs: README now matches the Mac look, with 6 real-output pictures (was 3) rendered from captured `kiyoctl` output (`assets/make-term.py`), and a new TERMS.md.
 - Website: new Windows page (`docs/index.html`) in the Mac look, with real-output pictures, linked from the README.
+
+## 0.5.0 and Kiyo Studio 0.2.0 - 2026-12-05
+
+- kiyoctl: new `info`, `models`, `fov wide|medium|narrow`, `pantilt`, `zoom-preset 1-5`, `autoexpose`, `autowb`.
+- Studio: sharpen slider, studio and neon lighting, polaroid and hearts frames, nudge (sound and shake), effect chips
+  on the preview, Fast 720p / Best 1080p quality.
+- Studio: tray icon and menu (mirror, no effects, nudge, straight, zoom), with a setting to hide it.
+- Studio: backups on SAVE (20 kept, newest 3 with RESTORE), TEST IN BROWSER, update check through GitHub with a daily
+  switch, `kiyostudio://` links.
+- Icons in the exe, window, taskbar and tray; Task Manager shows "Kiyo Studio".
+- Parity audit against the Mac feature list: 32 of 48 portable features (was 13).
 
 ## Kiyo Studio 0.1.0 - 2026-12-05
 

@@ -36,7 +36,7 @@ feature and change ships in both versions ([parity table](docs/PARITY.md)).
   watcher that puts your settings back when the camera is plugged in.
 - Works with most other USB (UVC) webcams too.
 
-Status: Phase 1 (kiyoctl). The virtual camera with effects (Mac: the Kiyo Pro camera) is Phase 2. No installer yet.
+Status: Phase 1 (kiyoctl) plus an opt-in virtual camera with effects ([Virtual camera](#virtual-camera-opt-in)). No installer yet.
 
 Not affiliated with or endorsed by Razer Inc. It never touches the camera's firmware.
 
@@ -68,9 +68,13 @@ a Razer Kiyo, 2026-12-05 (the camera picture is blurred for privacy):
 | <img src="assets/studio-win.png" alt="Kiyo Studio on Windows: live preview of the Razer Kiyo, RAZER KIYO tab with auto switches and sliders, profile bar with SAVE, REVERT, RESET" width="100%"> | <img src="assets/studio-win-straight.png" alt="Kiyo Studio on Windows: PRESETS tab with zoom presets, STRAIGHT LENS, AUTOFOCUS, SCREEN and CAMERA DEFAULTS; status line shows kiyoctl's straight result" width="100%"> |
 
 In real life: the author live in Kiyo Studio on the MSI, Razer Kiyo at 1920x1080 and 30 fps,
-2026-12-05 (a real, unedited screenshot; only the Windows taskbar is cropped off):
+2026-12-08, every Mac feature merged (a real, unedited screenshot; only the Windows taskbar is cropped off):
 
 <img src="assets/studio-win-live.jpg" alt="Real screenshot: Mauricio Alonso Moya Tapia smiling with a peace sign at the Razer Kiyo, live in Kiyo Studio on Windows 11 at 1920x1080 and 30 fps, RAZER KIYO tab with auto switches and sliders" width="100%">
+
+| STYLE effects live: crown skin, peace gesture with stars, auto focus on (2026-12-06, daylight) |
+|---|
+| <img src="assets/studio-win-fx.jpg" alt="Kiyo Studio on Windows: live Razer Kiyo picture with the crown skin on the owner's head, a peace gesture firing stars, and the chips FOCUS AUTO, FOLLOW ME, SKIN CROWN and DETECTION" width="100%"> |
 
 Tested live on the MSI: moving the Brightness slider set the camera from 128 to 60 (read back with
 `kiyoctl show --json`), REVERT put it back to 128, and STRAIGHT LENS paused the preview, ran `kiyoctl straight`
@@ -83,6 +87,11 @@ virtual camera with effects.
 
 | Version | What you get |
 |---|---|
+| Studio 0.6.0 | **Tray clicks and favorites**: one click on the tray icon opens a mini popup (live preview, your favorites, OPEN STUDIO); a double-click opens Studio; a right-click shows only your favorites; Shift+right-click shows every option. Right-click a switch or tab in Studio to pin it; ARRANGE reorders the chips, X removes one. Pins live in the settings file (`%USERPROFILE%\.kiyo-studio`, key `Pins`). Flipping a favorite from the tray takes 2 clicks (was about 4: open Studio, find the tab, click, close). The APP tab lists each installed part with UPDATE / REMOVE / UNINSTALL, plus UNINSTALL ALL (asks first) |
+| Studio 0.5.0 | **The Mac's video effects on Windows**: background blur, picture and scenes (studio, grid, sunset, office; aurora, flow, bokeh, pulse), eye contact, skins (dog, cat, bunny, shades, crown, with ears, cute eyes, tears on a pout), gestures (hearts, thumbs, peace, rock, wave, clap, confetti, with particles and shake), try-on looks, skin metrics and the CHECK tab. They run on five MediaPipe models (Apache-2.0) that `tools\fetch-models.ps1` downloads and hash-checks on your PC; Windows ML runs them. The effects take 6-8 ms a frame at 1080p on the MSI. LOOK AGE is not on Windows yet |
+| Unreleased | **Anti-glare from the Mac**: blob glare mask (bright text still counts), median-of-6 sharpness, autofocus that lands step by step and refuses a flat picture, `preset screen` at 1.5 ms with `save` / `fresh`, and Studio's Screen Focus Memory buttons |
+| 0.6.0 / Studio 0.4.0 | **Every portable Mac feature (48 of 48)**: `razer`, `guard`, `privacy`, `allow`, `verify`; Studio gets TEST, COMPARE, DEVICE, a USB 2 warning, zoom spots, .cube LUTs, follow me and a face-aimed studio light, COACH, camera off (Ctrl+Alt+K), Guard, camera access and a tab layout editor. All effects on now run at 29 fps at 1080p (was 8-9). The ML effects that need a model are listed in [PARITY](docs/PARITY.md#video-effects) |
+| 0.5.0 / Studio 0.2.0 | **Closer to the Mac**: `kiyoctl info`, `models`, `fov`, `pantilt`, `zoom-preset`, `autoexpose`, `autowb`; Studio gets sharpen, lighting looks, frames, nudge, Fast/Best quality, a tray icon and menu, backups with RESTORE, a real update check and `kiyostudio://` links. Tested live on the MSI with a Razer Kiyo |
 | Studio 0.1.0 | **Kiyo Studio window** (`kiyo-studio.exe`): the Mac Studio window on Windows, with live preview, controls, presets, straight, autofocus, profiles and the terms screen. Terms version 2 covers it |
 | 0.4.1 | **Glare-aware autofocus**: `kiyo-sharp` leaves out blown-out spots (lamps, windows, a ring light's reflection) and the 2 pixels around them, so autofocus and `straight` lock on your subject, not the glare. On a drawn scene with glare, the old score peaked on the glare; the new one peaks on the subject, 55x above the glare stop (`test_sharp.exe`, in CI). Live on the MSI with the ring light on: 2 of 3 landings, the same as before (no regression) |
 | 0.4.0 | First Windows version: `list`, `show`, `get`, `set`, `focus`, `straight`, `autofocus`, `preset`, `save`, `load`, `watch`; signed release zip with SLSA provenance; parsers fuzzed |
@@ -113,10 +122,12 @@ Run `kiyoctl list`. See [Troubleshooting](#troubleshooting).
 Most USB (UVC) webcams, yes. Measured: the Razer Kiyo (`1532:0e03`) and a laptop's built-in HD Camera (`5986:2127`). See [Tested](#tested).
 
 **Can I get the effects and the virtual camera on Windows?**
-Not yet: that is Phase 2. On a Mac it is Kiyo Studio's Kiyo Pro camera.
+Yes, opt-in, on Windows 11: install the "Kiyo Studio" camera once as an administrator (see [Virtual camera](#virtual-camera-opt-in)).
+On a Mac it is Kiyo Studio's Kiyo Pro camera.
 
 **Is it safe?**
-Open source (MIT), two C++ files, no admin rights, no network, no data collected, never touches firmware.
+Open source (MIT), no admin rights, no network, no data collected, never touches firmware. The one exception is the
+opt-in virtual camera: you install it yourself, once, as an administrator.
 
 ## Install
 
@@ -128,8 +139,15 @@ You need the Visual Studio C++ build tools (the free Build Tools for Visual Stud
 ```bat
 git clone https://github.com/maumoya/Kiyo-Studio-WIN
 cd Kiyo-Studio-WIN
-build.cmd          :: makes kiyoctl.exe, kiyo-sharp.exe and kiyo-studio.exe (warnings are errors)
+build.cmd          :: makes kiyoctl.exe, kiyo-sharp.exe, kiyo-studio.exe and kiyo-vcam.dll (warnings are errors)
+powershell -ExecutionPolicy Bypass -File tools\fetch-models.ps1   :: optional: the models for the video effects
 ```
+
+The video effects (blur, scenes, eye contact, skins, gestures, looks, CHECK) need five MediaPipe models. They are not
+in this repository: `tools\fetch-models.ps1` downloads them once into a `models` folder next to `kiyo-studio.exe`,
+checks each file against a fixed SHA-256 and converts it with `tools\onnxfix.exe`. This is the only step that goes
+online, and only when you run it. Without the models, everything else works and the effects say they need them.
+Credits and license: [NOTICE](NOTICE).
 
 `build.cmd` finds the build tools itself (vswhere), so a normal Command Prompt works. Put the folder on your
 `PATH`, or run `.\kiyoctl.exe` from it. Double-click `kiyo-studio.exe` for the window app; it shows the terms
@@ -144,9 +162,49 @@ provenance file (`.intoto.jsonl`); check a zip before you use it with
 - Delete the folder with `kiyoctl.exe`, `kiyo-sharp.exe` and `kiyo-studio.exe` (and take it off your `PATH` if you added it).
 - Delete `%USERPROFILE%\.kiyoctl` (your saved settings). That is the only file kiyoctl writes.
 - Delete any `%USERPROFILE%\.kiyoctl-<name>` profiles made in Kiyo Studio and `%USERPROFILE%\.kiyo-studio` (its window settings: terms accepted, mirror, camera, profile).
+- Delete the `models` folder next to `kiyo-studio.exe`, if you fetched the models.
 - Stop a running `kiyoctl watch` with Ctrl-C first.
+- Installed the virtual camera? Run `uninstall-vcam.ps1` (or UNINSTALL VIRTUAL CAMERA in Kiyo Studio's APP tab) first.
+- Or use UNINSTALL ALL in Kiyo Studio's APP tab: it asks first, then turns off start with Windows, removes the `kiyostudio://` link and the virtual camera, and opens the folder for you to delete.
 
-kiyoctl and Kiyo Studio write no registry keys, no services and no scheduled tasks.
+kiyoctl and Kiyo Studio write no registry keys, no services and no scheduled tasks. Only the opt-in virtual camera
+writes to the registry, and only when you install it (below).
+
+## Virtual camera (opt-in)
+
+Lets Teams, Zoom, the Camera app or a browser use Kiyo Studio's preview, with its picture effects (exposure, warmth,
+tint, vibrance, sharpen, lighting), as a camera called **Kiyo Studio**. It is off until you install it, and it needs
+Windows 11 (build 22000 or newer), because it uses the Windows virtual camera API (`MFCreateVirtualCamera`).
+
+**Install** (you run it; Windows shows its own administrator prompt, nothing elevates silently):
+
+- In Kiyo Studio: APP tab > Virtual camera > INSTALL VIRTUAL CAMERA, then OK, then yes on the Windows prompt. Or
+- In PowerShell, in the folder with the files: `powershell -ExecutionPolicy Bypass -File .\install-vcam.ps1`
+
+**What it registers**, and nothing else:
+
+| What | Where |
+|---|---|
+| The DLL | `C:\Program Files\Kiyo Studio\kiyo-vcam.dll` (copied there, so only an administrator can replace the code the Windows camera service loads) |
+| One COM class | `HKLM\Software\Classes\CLSID\{2741267A-11E1-4FA7-B31F-B5333B6AB84D}` with `InprocServer32` = that path, `ThreadingModel` = `Both` |
+| One camera for all users | "Kiyo Studio" through `MFCreateVirtualCamera` (Windows lists it as "Kiyo Studio Windows Virtual Camera") |
+
+`install-vcam.ps1` copies the DLL and runs `regsvr32 /s` on it; the DLL's `DllRegisterServer` writes the key and
+adds the camera. No service, no scheduled task, no driver, nothing that starts with Windows.
+
+**Use:** keep Kiyo Studio open (the window or the tray) and pick "Kiyo Studio" as the camera in your app. Studio only
+sends frames while an app is using the camera (the APP tab then says "in use"). With Studio closed, the camera
+shows a card that says "Open Kiyo Studio to send your camera here". The camera picture is 1280x720 at 30 fps, not
+mirrored (the person on the other side sees you the right way round), with the picture effects but without frames
+or nudge.
+
+**Uninstall:** APP tab > UNINSTALL VIRTUAL CAMERA, or `powershell -ExecutionPolicy Bypass -File .\uninstall-vcam.ps1`.
+It runs `regsvr32 /u` (removes the camera and the key) and deletes the DLL and its folder. If an app still has the
+camera open, the DLL can stay in use: restart Windows, then delete `C:\Program Files\Kiyo Studio`.
+
+Tested without admin with `test_vcam.exe kiyo-vcam.dll`: it loads the DLL in its own process (no install) and checks
+the camera source (start, 1280x720 NV12 frames, 29.5 fps measured on the MSI, the card, a fed frame, stop). With
+`--studio` it also checks that a running Kiyo Studio feeds it.
 
 ## Use
 
@@ -168,8 +226,9 @@ kiyoctl watch                      :: stay running; reload them whenever the cam
 kiyoctl -d 046d:085c show          :: pick another camera by vendor:product
 ```
 
-`kiyoctl show --json` prints the same data for scripts. Not on Windows yet: `info`, `models`, `pantilt`, `fov`,
-`zoom-preset`, `razer`, `guard`, `privacy`, `allow`, `verify` (they exit 2 and say so; see [docs/PARITY.md](docs/PARITY.md)).
+`kiyoctl show --json` prints the same data for scripts. Every Mac command runs on Windows too; see
+[docs/PARITY.md](docs/PARITY.md). `privacy` and `allow` need the opt-in virtual camera, and `razer` needs a Kiyo Pro
+or Pro Ultra.
 
 ### Keep settings after a replug
 
@@ -222,17 +281,23 @@ ceiling or a bright window in a corner reads as soft and makes `straight` fail (
 
 ## Autofocus that locks
 
-`kiyoctl autofocus` sweeps the focus range in a coarse pass, then a fine pass around the best stop, lands on
-the sharpest value with the homing move, checks it and locks it (auto focus off). It measures sharpness with
+`kiyoctl autofocus` sweeps the focus range in a coarse pass, then a fine pass around the best stop, then comes
+down one motor step at a time and stays on the first stop within 10% of the fine peak (the lens has play, so a
+homed jump to the best number often missed), and locks it (auto focus off). A flat picture (screen off, covered,
+too dark) is refused instead of guessed. Live on the MSI: landed at 91% of the peak in 69 s. It measures sharpness with
 `kiyo-sharp.exe`, which grabs a few frames through Media Foundation. Frames stay in memory; nothing is saved or sent.
-Glare is left out of the score: blown-out spots (luma 235 or more) and the 2 pixels around them, because their
-rim stays sharp at every focus and used to pull autofocus onto the glare. If glare fills nearly the whole picture, every point counts again.
+Glare is left out of the score: blown-out blobs (a square that is 90% luma 235 or more) and a rim around them,
+because their rim stays sharp at every focus and used to pull autofocus onto the glare. Thin bright text (a BIOS
+screen) is not glare and still counts. Each reading is the median of 6 frames after 6 settle frames: 5 repeat
+reads on the MSI spread 0.6% (was 915 to 1362, a 33% spread). If glare fills nearly the whole picture, every point counts again.
 Or pass your own command that prints one number (bigger = sharper): `kiyoctl autofocus --score "my-sharpness.exe"`.
 
 ## Filming a screen
 
 Auto exposure turns bright text on a screen into a glow. `kiyoctl preset screen` switches to a short manual
-exposure and turns auto focus off. Then run `kiyoctl autofocus` once. Turn the ring light off (a physical dial;
+exposure (1.5 ms; 0.3 and 0.6 ms gave a black frame) and turns auto focus off. Then run `kiyoctl autofocus`
+once and `kiyoctl preset screen save`: later, `kiyoctl preset screen` puts that focus and exposure back in about
+2 s (`fresh` ignores the saved file). Studio has the same as SAVE / LOAD SCREEN FOCUS in EFFECTS > PRESETS. Turn the ring light off (a physical dial;
 software cannot switch it): with its glare, autofocus passed 1 of 2; after `preset screen` without glare, 2 of 2.
 
 ## Troubleshooting
@@ -250,8 +315,10 @@ software cannot switch it): with its glare, autofocus passed 1 of 2; after `pres
 
 ## What it cannot do
 
-- **Effects and a virtual camera:** not yet on Windows (Phase 2). The Kiyo Studio window is here; in calls, pick the Kiyo itself.
-- **Guard, kill switch, allow-list, Razer extension-unit settings, pan/tilt:** Mac only for now ([parity](docs/PARITY.md)).
+- **Virtual camera before Windows 11:** it needs build 22000 or newer. On Windows 10, pick the Kiyo itself in calls.
+- **LOOK AGE:** not on Windows yet ([parity](docs/PARITY.md#video-effects)).
+- **Video effects without the models:** blur, scenes, eye contact, skins, gestures, looks and CHECK need the models
+  from `tools\fetch-models.ps1` (above).
 - **The ring light:** brightness is the physical dial on the camera; there is no USB control for it.
 - **Firmware:** kiyoctl never reads or writes firmware.
 
@@ -310,5 +377,5 @@ More of my work: [Kiyo Studio for Mac](https://github.com/maumoya/Kiyo-Studio-MA
 
 ## License
 
-MIT. Copyright (c) 2026 Mauricio Alonso Moya Tapia. See [LICENSE](LICENSE).
+MIT. Copyright (c) 2026 Mauricio Alonso Moya Tapia. See [LICENSE](LICENSE). The video effects' models are Apache-2.0: see [NOTICE](NOTICE).
 "Razer" and "Kiyo" are trademarks of Razer Inc., used here only to say which camera this works with.
