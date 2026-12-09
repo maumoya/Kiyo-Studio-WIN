@@ -20,17 +20,27 @@
 #include <mfidl.h>
 #include <mfreadwrite.h>
 #include <mferror.h>
+#include <mmsystem.h>
+#include <winhttp.h>
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
 #include <wchar.h>
+#include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <deque>
 #include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
+#include "vcam.h"
+#include <commdlg.h>
+#include "ml.h"
+#include <memory>
+#include <regex>
+#include <utility>
 
 #pragma comment(lib, "user32.lib")
 #pragma comment(lib, "gdi32.lib")
@@ -41,8 +51,10 @@
 #pragma comment(lib, "mf.lib")
 #pragma comment(lib, "mfreadwrite.lib")
 #pragma comment(lib, "mfuuid.lib")
+#pragma comment(lib, "winmm.lib")
+#pragma comment(lib, "winhttp.lib")
 
-#define APP_VERSION L"0.1.0"
+#define APP_VERSION L"0.6.0"
 #define IDR_TERMS 101
 #define WM_APP_FRAME (WM_APP + 1)
 #define WM_APP_LINE (WM_APP + 2)
@@ -50,8 +62,16 @@
 #define WM_APP_LIST (WM_APP + 4)
 #define WM_APP_JOBDONE (WM_APP + 5)
 #define WM_APP_PREVIEW (WM_APP + 6)
+#define WM_APP_TRAY (WM_APP + 7)    /* notification-area icon clicks */
+#define WM_APP_REOPEN (WM_APP + 8)  /* a second launch asks this one to show its window */
 #define TIMER_DEBOUNCE 1
 #define TIMER_TICK 2
+#define TIMER_SHAKE 3
+#define TIMER_TRAYCLICK 5 /* one tray click waits a double-click time, then opens the mini popup */
+#define TIMER_MINI 6      /* the mini popup repaints its preview */
+#define WM_APP_MINICLOSE (WM_APP + 10)
+#define WM_APP_UPDATE (WM_APP + 9)  /* wp: 1 newer release, 0 up to date, 2 failed; lp: manual check */
+#define BUNDLE_VERSION L"0.5.0"    /* the release tag this build belongs to */
 
 /* ---------- theme (Theme.swift) ---------- */
 static COLORREF hex(unsigned v) { return RGB((v >> 16) & 0xFF, (v >> 8) & 0xFF, v & 0xFF); }
@@ -85,6 +105,11 @@ static bool g_msg_bad = false;
 static std::wstring g_tab = L"EFFECTS", g_sub_cam = L"CAMERAS", g_sub_fx = L"RAZER KIYO";
 static int g_scroll = 0, g_scroll_max = 0;
 static bool g_mirror = true;
+static bool g_all_backups = false; /* APP > Backups: show all, not the newest 3 */
+static bool g_update_daily = true;
+static std::atomic<bool> g_fast{false}; /* Fast 720p instead of Best 1080p, as the Mac's quality picker */
+static bool g_tray = true, g_tray_added = false, g_startup = false; /* tray icon and launch at startup (APP tab) */
+static UINT g_taskbar_created = 0;
 static bool g_unsaved = false;
 static std::wstring g_profile = L"Default";
 static std::vector<std::wstring> g_profiles;
@@ -100,6 +125,8 @@ static double g_fps = 0;
 static std::atomic<bool> g_cap_run{false}, g_frame_posted{false};
 static std::thread g_cap;
 static std::wstring g_cap_err;
+static HWND g_mini;                     /* the tray mini popup, when open */
+static bool g_tray_dbl;                 /* eat the button-up that follows a tray double-click */
 static bool g_paused = false;           /* camera handed to kiyoctl (straight, autofocus) */
 static std::wstring g_pause_why;
 
@@ -119,6 +146,34 @@ static bool usb_match(const wchar_t *link, const std::wstring &usb) {
     for (auto &c : l) c = (wchar_t)towlower(c);
     for (auto &c : w) c = (wchar_t)towlower(c);
     return l.find(w) != std::wstring::npos;
+}
+
+static void cap_post_copy();
+static void fx_post();
+static void vcam_feed();
+static double g_perf_rd = 0, g_perf_cp = 0, g_perf_vc = 0, g_perf_lk = 0; /* KIYO_PERF: ms sums on the capture thread */
+static ULONGLONG perf_now_us() { LARGE_INTEGER c, f; QueryPerformanceCounter(&c); QueryPerformanceFrequency(&f); return (ULONGLONG)(c.QuadPart * 1000000.0 / f.QuadPart); }
+static bool g_yuy2 = false; /* true once capture fell back from MJPEG to YUY2 */
+/* Picks the biggest YUY2 native type (up to 1080p, or 720p in Fast mode). */
+static HRESULT cap_try_yuy2(IMFSourceReader *rd, bool fast) {
+    DWORD best = (DWORD)-1;
+    UINT64 bestpx = 0;
+    IMFMediaType *t = NULL;
+    for (DWORD i = 0; SUCCEEDED(rd->GetNativeMediaType((DWORD)MF_SOURCE_READER_FIRST_VIDEO_STREAM, i, &t)); i++) {
+        GUID sub = GUID_NULL;
+        UINT32 w = 0, h = 0;
+        t->GetGUID(MF_MT_SUBTYPE, &sub);
+        MFGetAttributeSize(t, MF_MT_FRAME_SIZE, &w, &h);
+        UINT64 px = (UINT64)w * h;
+        if (sub == MFVideoFormat_YUY2 && w <= (fast ? 1280u : 1920u) && h <= (fast ? 720u : 1080u) && px > bestpx) { bestpx = px; best = i; }
+        t->Release();
+    }
+    if (best == (DWORD)-1) return E_FAIL;
+    HRESULT hr = rd->GetNativeMediaType((DWORD)MF_SOURCE_READER_FIRST_VIDEO_STREAM, best, &t);
+    if (FAILED(hr)) return hr;
+    hr = rd->SetCurrentMediaType((DWORD)MF_SOURCE_READER_FIRST_VIDEO_STREAM, NULL, t);
+    t->Release();
+    return hr;
 }
 
 static void capture_loop(std::wstring usb) {
@@ -155,7 +210,7 @@ static void capture_loop(std::wstring usb) {
         ra->Release();
     }
     if (err.empty()) {
-        /* biggest picture up to 1920x1080 at 24 fps or more */
+        /* biggest picture up to 1920x1080 (Fast: 1280x720) at 24 fps or more */
         DWORD best = (DWORD)-1;
         UINT64 bestpx = 0;
         IMFMediaType *t = NULL;
@@ -164,7 +219,8 @@ static void capture_loop(std::wstring usb) {
             MFGetAttributeSize(t, MF_MT_FRAME_SIZE, &w, &h);
             MFGetAttributeRatio(t, MF_MT_FRAME_RATE, &num, &den);
             UINT64 px = (UINT64)w * h;
-            if (w <= 1920 && h <= 1080 && den && num / den >= 24 && px > bestpx) { bestpx = px; best = i; }
+            UINT32 mw = g_fast ? 1280 : 1920, mh = g_fast ? 720 : 1080;
+            if (w <= mw && h <= mh && den && num / den >= 24 && px > bestpx) { bestpx = px; best = i; }
             t->Release();
         }
         if (best != (DWORD)-1 && SUCCEEDED(rd->GetNativeMediaType((DWORD)MF_SOURCE_READER_FIRST_VIDEO_STREAM, best, &t))) {
@@ -175,7 +231,14 @@ static void capture_loop(std::wstring usb) {
         MFCreateMediaType(&out);
         out->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video);
         out->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_RGB32);
-        if (FAILED(rd->SetCurrentMediaType((DWORD)MF_SOURCE_READER_FIRST_VIDEO_STREAM, NULL, out))) err = L"NO RGB OUTPUT";
+        HRESULT hro = rd->SetCurrentMediaType((DWORD)MF_SOURCE_READER_FIRST_VIDEO_STREAM, NULL, out);
+        if (FAILED(hro)) {
+            /* MJPEG the decoder cannot take (a broken Kiyo firmware stream): retry on raw YUY2, as the Mac app does */
+            hro = cap_try_yuy2(rd, g_fast);
+            if (SUCCEEDED(hro)) hro = rd->SetCurrentMediaType((DWORD)MF_SOURCE_READER_FIRST_VIDEO_STREAM, NULL, out);
+            if (SUCCEEDED(hro)) g_yuy2 = true;
+        }
+        if (FAILED(hro)) err = L"NO RGB OUTPUT";
         out->Release();
     }
     UINT32 w = 0, h = 0;
@@ -193,12 +256,35 @@ static void capture_loop(std::wstring usb) {
     PostMessage(g_wnd, WM_APP_PREVIEW, 0, 0);
     ULONGLONG t0 = GetTickCount64();
     int frames = 0;
+    bool got = false;
     while (err.empty() && g_cap_run) {
         DWORD flags = 0;
         IMFSample *s = NULL;
-        if (FAILED(rd->ReadSample((DWORD)MF_SOURCE_READER_FIRST_VIDEO_STREAM, 0, NULL, &flags, NULL, &s))) { err = L"STREAM STOPPED"; break; }
+        ULONGLONG pt0 = perf_now_us();
+        HRESULT hrs = rd->ReadSample((DWORD)MF_SOURCE_READER_FIRST_VIDEO_STREAM, 0, NULL, &flags, NULL, &s);
+        g_perf_rd += (perf_now_us() - pt0) / 1000.0;
+        if (FAILED(hrs)) {
+            /* the MJPEG stream broke before any frame: switch to YUY2 once instead of giving up */
+            if (!g_yuy2 && !got && SUCCEEDED(cap_try_yuy2(rd, g_fast))) {
+                IMFMediaType *o2 = NULL;
+                MFCreateMediaType(&o2);
+                o2->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video);
+                o2->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_RGB32);
+                HRESULT h2 = rd->SetCurrentMediaType((DWORD)MF_SOURCE_READER_FIRST_VIDEO_STREAM, NULL, o2);
+                o2->Release();
+                g_yuy2 = true;
+                if (SUCCEEDED(h2)) {
+                    IMFMediaType *cur = NULL;
+                    if (SUCCEEDED(rd->GetCurrentMediaType((DWORD)MF_SOURCE_READER_FIRST_VIDEO_STREAM, &cur))) { MFGetAttributeSize(cur, MF_MT_FRAME_SIZE, &w, &h); cur->Release(); }
+                    continue;
+                }
+            }
+            err = L"STREAM STOPPED";
+            break;
+        }
         if (flags & MF_SOURCE_READERF_ENDOFSTREAM) { err = L"STREAM STOPPED"; break; }
         if (!s) continue;
+        got = true;
         IMFMediaBuffer *b = NULL;
         if (SUCCEEDED(s->ConvertToContiguousBuffer(&b))) {
             IMF2DBuffer *b2 = NULL;
@@ -208,17 +294,26 @@ static void capture_loop(std::wstring usb) {
             bool locked2d = SUCCEEDED(b->QueryInterface(IID_PPV_ARGS(&b2))) && SUCCEEDED(b2->Lock2D(&p, &pitch));
             if (!locked2d && SUCCEEDED(b->Lock(&p, NULL, &len))) pitch = (LONG)w * 4;
             if (p) {
+                ULONGLONG pl = perf_now_us();
                 std::lock_guard<std::mutex> l(g_fmx);
+                ULONGLONG pc = perf_now_us();
+                g_perf_lk += (pc - pl) / 1000.0;
                 g_frame.resize((size_t)w * h * 4);
                 for (UINT32 y = 0; y < h; y++) memcpy(&g_frame[(size_t)y * w * 4], p + (LONG_PTR)y * pitch, (size_t)w * 4);
                 g_fw = (int)w;
                 g_fh = (int)h;
+                cap_post_copy();
+                g_perf_cp += (perf_now_us() - pc) / 1000.0;
+                fx_post();
             }
             if (locked2d) b2->Unlock2D(); else if (p) b->Unlock();
             if (b2) b2->Release();
             b->Release();
         }
         s->Release();
+        ULONGLONG pv = perf_now_us();
+        vcam_feed();
+        g_perf_vc += (perf_now_us() - pv) / 1000.0;
         frames++;
         ULONGLONG now = GetTickCount64();
         if (now - t0 >= 1000) {
@@ -243,6 +338,138 @@ static void capture_loop(std::wstring usb) {
     if (co) CoUninitialize();
 }
 
+/* ---------- picture effects on the preview (the Mac's SCREEN sub-tab, same formulas, plain pixel math) ---------- */
+struct FxDef { const char *key; const wchar_t *label; long lo, hi, def; const wchar_t *fmt; double div; };
+static const FxDef FX_DEFS[] = {
+    {"exposure", L"Exposure", -100, 100, 0, L"%+.2f EV", 100},
+    {"brightness", L"Brightness", -30, 30, 0, L"%+.2f", 100},
+    {"contrast", L"Contrast", 60, 160, 100, L"%.2f", 100},
+    {"saturation", L"Saturation", 0, 200, 100, L"%.2f", 100},
+    {"vibrance", L"Vibrance", -100, 100, 0, L"%+.2f", 100},
+    {"warmth", L"Warmth", -100, 100, 0, L"%+.2f", 100},
+    {"tint", L"Tint", -100, 100, 0, L"%+.2f", 100},
+    {"sharpen", L"Sharpen", 0, 200, 55, L"%.2f", 100},
+};
+enum { FX_EXP, FX_BRI, FX_CON, FX_SAT, FX_VIB, FX_WARM, FX_TINT, FX_SHARP, FX_N };
+static const wchar_t *LIGHTS[] = {L"natural", L"warm", L"cool", L"noir", L"vivid", L"sunset", L"studio", L"neon"};
+static const wchar_t *FRAMES[] = {L"none", L"neon", L"film", L"gold", L"polaroid", L"hearts"};
+static long g_fxv[FX_N] = {0, 0, 100, 100, 0, 0, 0, 55};
+static thread_local std::vector<int> g_luma; /* the preview and the virtual camera feed run fx_apply on two threads */
+static ULONGLONG g_shake_until = 0; /* NUDGE: the picture shakes until this tick */
+static int g_light = 0, g_overlay = 0;
+static std::vector<BYTE> g_fxbuf;
+static std::vector<BYTE> g_pvbuf; /* paint thread's own copy of the frame */
+
+/* changed from the defaults (RESET PICTURE and the PICTURE chip) */
+static bool fx_changed() {
+    for (int i = 0; i < FX_N; i++) if (g_fxv[i] != FX_DEFS[i].def) return true;
+    return false;
+}
+/* any pixel work to do: sharpen is on by default, as on the Mac (CISharpenLuminance 0.55) */
+#include "studio-x0.inc"
+#include "studio-fx.inc"
+static double clamp01(double v) { return v < 0 ? 0 : v > 1 ? 1 : v; }
+/* src and dst are top-down BGRA; order as on the Mac: exposure, color controls, vibrance, warmth and tint, lighting */
+static void fx_apply(const BYTE *src, BYTE *dst, int w, int h) {
+    std::shared_ptr<const Lut> lut = std::atomic_load(&g_lut);
+    double ev = pow(2.0, g_fxv[FX_EXP] / 100.0), br = g_fxv[FX_BRI] / 100.0, con = g_fxv[FX_CON] / 100.0;
+    double sat = g_fxv[FX_SAT] / 100.0, vib = g_fxv[FX_VIB] / 100.0, wa = g_fxv[FX_WARM] / 100.0, ti = g_fxv[FX_TINT] / 100.0;
+    double gr = 1 + 0.12 * wa, gg = 1 - 0.08 * ti, gb = 1 - 0.12 * wa;
+    const wchar_t *L = LIGHTS[g_light];
+    if (!wcscmp(L, L"warm")) { gr *= 1.08; gb *= 0.88; }
+    if (!wcscmp(L, L"cool")) { gr *= 0.92; gb *= 1.1; }
+    if (!wcscmp(L, L"noir")) { sat = 0; con *= 1.15; }
+    if (!wcscmp(L, L"vivid")) { vib += 0.6; con *= 1.1; }
+    bool sunset = !wcscmp(L, L"sunset"), studio = !wcscmp(L, L"studio"), neon = !wcscmp(L, L"neon");
+    /* studio: a key light over the middle of the picture (the Mac centres it on the face; with no face it uses the
+       centre too): radial mask r = 0.2 W, white inside r/2, black past 1.9 r; lit = +0.55 EV, gains 1.04/1/0.97, shadows lifted */
+    double scx = w / 2.0, scy = h / 2.0, sr0 = 0.2 * w * 0.5, sr1 = 0.2 * w * 1.9, lit_ev = pow(2.0, 0.55);
+    { double fn[4]; if (g_light == 6 && face_get(fn)) { scx = (fn[0] + fn[2] / 2) * w; scy = (fn[1] + fn[3] / 2) * h; } }
+    /* per-channel tone curve: exposure, brightness, contrast (CIColorControls order), then the channel gain */
+    double tone[256];
+    for (int i = 0; i < 256; i++) tone[i] = clamp01(((i / 255.0) * ev + br - 0.5) * con + 0.5);
+    bool color = sat != 1 || vib != 0 || sunset;
+    /* rows in bands, one per core (at most 8): 1080p with the studio light and a LUT kept 30 fps only this way */
+    auto band = [&](int y0, int y1) {
+    for (int y = y0; y < y1; y++) {
+        const BYTE *s = src + (size_t)y * w * 4;
+        BYTE *d = dst + (size_t)y * w * 4;
+        double fy = h > 1 ? (double)y / (h - 1) : 0;
+        for (int x = 0; x < w; x++, s += 4, d += 4) {
+            double b = tone[s[0]], g = tone[s[1]], r = tone[s[2]];
+            if (color) {
+                double lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+                double k = sat;
+                if (vib != 0) {
+                    double mx = r > g ? (r > b ? r : b) : (g > b ? g : b), mn = r < g ? (r < b ? r : b) : (g < b ? g : b);
+                    double ps = mx > 0 ? (mx - mn) / mx : 0;
+                    k *= 1 + vib * (1 - ps); /* vibrance lifts dull colors more than strong ones */
+                }
+                r = lum + (r - lum) * k; g = lum + (g - lum) * k; b = lum + (b - lum) * k;
+                if (sunset) { /* gradient bottom-left rgb(1,.6,.3) to top-right rgb(.5,.3,.8), soft light, 55% mix */
+                    double t = clamp01(((double)x / (w > 1 ? w - 1 : 1) + (1 - fy)) / 2);
+                    double cr = 1 - 0.5 * t, cg = 0.6 - 0.3 * t, cb = 0.3 + 0.5 * t;
+                    auto soft = [](double a, double c) { return (1 - 2 * c) * a * a + 2 * c * a; };
+                    r = r * 0.45 + soft(clamp01(r), cr) * 0.55;
+                    g = g * 0.45 + soft(clamp01(g), cg) * 0.55;
+                    b = b * 0.45 + soft(clamp01(b), cb) * 0.55;
+                }
+            }
+            r = clamp01(r * gr); g = clamp01(g * gg); b = clamp01(b * gb);
+            if (studio) {
+                double dx = x - scx, dy = y - scy, dist = sqrt(dx * dx + dy * dy);
+                double m = 1 - clamp01((dist - sr0) / (sr1 - sr0));
+                if (m > 0) {
+                    auto lit = [&](double c, double k) { double v = clamp01(c * lit_ev * k); return clamp01(v + 0.15 * (1 - v) * (1 - v) * (1 - v)); };
+                    r = r * (1 - m) + lit(r, 1.04) * m;
+                    g = g * (1 - m) + lit(g, 1.0) * m;
+                    b = b * (1 - m) + lit(b, 0.97) * m;
+                }
+            }
+            if (neon) { /* soft-light gradient, green on the left to magenta on the right, alpha 0.35 */
+                double t = (double)x / (w > 1 ? w - 1 : 1);
+                double cr = 0.27 + (0.8 - 0.27) * t, cg = 0.84 + (0.2 - 0.84) * t, cb = 0.17 + (0.9 - 0.17) * t;
+                auto soft = [](double a, double c) { return (1 - 2 * c) * a * a + 2 * c * a; };
+                r = r * 0.65 + soft(r, cr) * 0.35;
+                g = g * 0.65 + soft(g, cg) * 0.35;
+                b = b * 0.65 + soft(b, cb) * 0.35;
+            }
+            if (lut) lut_apply(*lut, r, g, b);
+            d[0] = (BYTE)(clamp01(b) * 255 + 0.5);
+            d[1] = (BYTE)(clamp01(g) * 255 + 0.5);
+            d[2] = (BYTE)(clamp01(r) * 255 + 0.5);
+            d[3] = 255;
+        }
+    }
+    };
+    int nt = (int)std::thread::hardware_concurrency();
+    if (nt > 8) nt = 8;
+    if (nt < 1 || h < 64) nt = 1;
+    std::vector<std::thread> pool;
+    for (int t = 1; t < nt; t++) pool.emplace_back(band, h * t / nt, h * (t + 1) / nt);
+    band(0, h / nt);
+    for (auto &th : pool) th.join();
+    /* sharpen: luminance unsharp mask (3x3 box), so colors do not fringe */
+    double amt = g_fxv[FX_SHARP] / 100.0;
+    if (amt > 0 && w > 2 && h > 2) {
+        g_luma.resize((size_t)w * h);
+        for (size_t i = 0, n = (size_t)w * h; i < n; i++) {
+            const BYTE *q = dst + i * 4;
+            g_luma[i] = (q[0] * 29 + q[1] * 150 + q[2] * 77) >> 8;
+        }
+        int k = (int)(amt * 256);
+        for (int y = 1; y < h - 1; y++) {
+            const int *a = &g_luma[(size_t)(y - 1) * w], *c = a + w, *e = c + w;
+            BYTE *q = dst + ((size_t)y * w + 1) * 4;
+            for (int x = 1; x < w - 1; x++, q += 4) {
+                int blur = (a[x - 1] + a[x] + a[x + 1] + c[x - 1] + c[x] + c[x + 1] + e[x - 1] + e[x] + e[x + 1]) / 9;
+                int dlt = ((c[x] - blur) * k) >> 8;
+                if (!dlt) continue;
+                for (int ch = 0; ch < 3; ch++) { int v = q[ch] + dlt; q[ch] = (BYTE)(v < 0 ? 0 : v > 255 ? 255 : v); }
+            }
+        }
+    }
+}
 static void preview_stop() {
     g_cap_run = false;
     if (g_cap.joinable()) g_cap.join();
@@ -252,6 +479,8 @@ static void preview_stop() {
 }
 
 static void preview_start() {
+    if (g_privacy) return; /* camera off: the Razer camera stays closed */
+    if (g_wnd && !IsWindowVisible(g_wnd) && !(g_mini && IsWindowVisible(g_mini))) return; /* hidden to the tray: keep the camera closed */
     preview_stop();
     g_cap_run = true;
     g_cap = std::thread(capture_loop, g_usb);
@@ -456,8 +685,152 @@ static void scan_profiles() {
     FindClose(h);
 }
 static std::wstring quoted(const std::wstring &s) { return L"\"" + s + L"\""; }
+static std::wstring backup_dir() {
+    std::wstring d = profile_dir() + L"\\.kiyo-backups";
+    CreateDirectoryW(d.c_str(), NULL);
+    return d;
+}
+struct Backup { std::wstring file, profile; FILETIME when; };
+static std::vector<Backup> backup_list() {
+    std::vector<Backup> v;
+    WIN32_FIND_DATAW fd;
+    HANDLE h = FindFirstFileW((backup_dir() + L"\\*.kiyoctl").c_str(), &fd);
+    if (h == INVALID_HANDLE_VALUE) return v;
+    do {
+        std::wstring n = fd.cFileName;
+        if (n.size() > 24) v.push_back({n, n.substr(0, n.size() - 24), fd.ftLastWriteTime}); /* <name>-YYYYMMDD-HHMMSS.kiyoctl */
+    } while (FindNextFileW(h, &fd));
+    FindClose(h);
+    std::sort(v.begin(), v.end(), [](const Backup &a, const Backup &b) { return CompareFileTime(&a.when, &b.when) > 0; });
+    return v;
+}
+static void backup_profile(const std::wstring &name) {
+    std::wstring src = profile_file(name);
+    if (GetFileAttributesW(src.c_str()) == INVALID_FILE_ATTRIBUTES) return;
+    SYSTEMTIME t;
+    GetLocalTime(&t);
+    wchar_t stamp[32];
+    swprintf(stamp, 32, L"-%04u%02u%02u-%02u%02u%02u.kiyoctl", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond);
+    CopyFileW(src.c_str(), (backup_dir() + L"\\" + name + stamp).c_str(), FALSE);
+    auto all = backup_list();
+    for (size_t i = 20; i < all.size(); i++) DeleteFileW((backup_dir() + L"\\" + all[i].file).c_str());
+}
 
 /* ---------- settings in %USERPROFILE%\\.kiyo-studio (a small text file; no registry keys) ---------- */
+/* ---------- the opt-in virtual camera: feed it this preview (with effects, not mirrored) ---------- */
+/* kiyo-vcam.dll (installed by the owner with install-vcam.ps1) creates the shared memory when an app opens the
+   "Kiyo Studio" camera. The capture thread opens it, and only while an app is taking frames writes 1280x720 BGRA. */
+static HANDLE g_vc_map;
+static KiyoVcamHdr *g_vc_hdr;
+static ULONGLONG g_vc_try;
+static std::atomic<bool> g_vc_watching{false};
+static void vcam_feed() {
+    ULONGLONG now = GetTickCount64();
+    if (!g_vc_hdr) {
+        if (now - g_vc_try < 1000) return;
+        g_vc_try = now;
+        g_vc_map = OpenFileMappingW(FILE_MAP_READ | FILE_MAP_WRITE, FALSE, L"Global\\" KIYO_VCAM_MAP);
+        if (!g_vc_map) g_vc_map = OpenFileMappingW(FILE_MAP_READ | FILE_MAP_WRITE, FALSE, L"Local\\" KIYO_VCAM_MAP);
+        if (!g_vc_map) return;
+        g_vc_hdr = (KiyoVcamHdr *)MapViewOfFile(g_vc_map, FILE_MAP_READ | FILE_MAP_WRITE, 0, 0, KIYO_VCAM_BYTES);
+        if (!g_vc_hdr) { CloseHandle(g_vc_map); g_vc_map = NULL; return; }
+    }
+    bool watching = now - g_vc_hdr->reader < KIYO_VCAM_IDLE_MS;
+    g_vc_watching = watching;
+    if (!watching) return;
+    if (g_privacy) { /* camera off: apps get the CAMERA OFF card, never the camera */
+        const std::vector<BYTE> &card = privacy_card();
+        KiyoVcamHdr *ph = g_vc_hdr;
+        InterlockedIncrement(&ph->seq);
+        ph->magic = KIYO_VCAM_MAGIC;
+        ph->w = KIYO_VCAM_W;
+        ph->h = KIYO_VCAM_H;
+        memcpy((BYTE *)ph + sizeof(KiyoVcamHdr), card.data(), card.size());
+        ph->tick = GetTickCount64();
+        InterlockedIncrement(&ph->seq);
+        return;
+    }
+    static thread_local std::vector<BYTE> in, out;
+    const int W = KIYO_VCAM_W, H = KIYO_VCAM_H;
+    in.resize((size_t)W * H * 4);
+    {
+        std::lock_guard<std::mutex> l(g_fmx);
+        int w = g_fw, h = g_fh;
+        if (w <= 0 || h <= 0 || g_frame.size() < (size_t)w * h * 4) return;
+        /* centre-crop to 16:9, then nearest scale to 1280x720 */
+        int cw = w, ch = h, x0 = 0, y0 = 0;
+        if ((long long)w * 9 > (long long)h * 16) { cw = h * 16 / 9; x0 = (w - cw) / 2; }
+        else { ch = w * 9 / 16; y0 = (h - ch) / 2; }
+        for (int y = 0; y < H; y++) {
+            const BYTE *s = &g_frame[((size_t)(y0 + y * ch / H) * w + x0) * 4];
+            UINT32 *d = (UINT32 *)&in[(size_t)y * W * 4];
+            for (int x = 0; x < W; x++) d[x] = ((const UINT32 *)s)[x * cw / W];
+        }
+    }
+    const BYTE *px = in.data();
+    if (fx_active()) {
+        out.resize(in.size());
+        fx_apply(in.data(), out.data(), W, H);
+        px = out.data();
+    }
+    KiyoVcamHdr *h = g_vc_hdr;
+    InterlockedIncrement(&h->seq); /* odd: writing */
+    h->magic = KIYO_VCAM_MAGIC;
+    h->w = W;
+    h->h = H;
+    memcpy((BYTE *)h + sizeof(KiyoVcamHdr), px, (size_t)W * H * 4);
+    h->tick = GetTickCount64();
+    InterlockedIncrement(&h->seq); /* even: done */
+}
+
+/* installed = the COM class is in HKLM; supported = Windows has MFCreateVirtualCamera (Windows 11, build 22000+) */
+static bool vcam_installed() {
+    HKEY k;
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"Software\\Classes\\CLSID\\" KIYO_VCAM_CLSID_STR L"\\InprocServer32", 0, KEY_READ | KEY_WOW64_64KEY, &k)) return false;
+    RegCloseKey(k);
+    return true;
+}
+static bool vcam_supported() {
+    HMODULE m = LoadLibraryExW(L"mfsensorgroup.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    bool ok = m && GetProcAddress(m, "MFCreateVirtualCamera");
+    if (m) FreeLibrary(m);
+    return ok;
+}
+static std::wstring exe_dir() {
+    wchar_t p[MAX_PATH];
+    DWORD n = GetModuleFileNameW(NULL, p, MAX_PATH);
+    std::wstring s(p, n);
+    size_t i = s.find_last_of(L'\\');
+    return i == std::wstring::npos ? L"." : s.substr(0, i);
+}
+/* INSTALL / UNINSTALL: the owner's own click, then Windows' own UAC prompt; nothing elevates silently */
+static void vcam_admin(bool install) {
+    std::wstring dir = exe_dir(), script = dir + (install ? L"\\install-vcam.ps1" : L"\\uninstall-vcam.ps1");
+    if (GetFileAttributesW(script.c_str()) == INVALID_FILE_ATTRIBUTES || (install && GetFileAttributesW((dir + L"\\kiyo-vcam.dll").c_str()) == INVALID_FILE_ATTRIBUTES)) {
+        set_msg(L"install-vcam.ps1, uninstall-vcam.ps1 and kiyo-vcam.dll must sit next to kiyo-studio.exe (they are in the release zip).", true);
+        return;
+    }
+    const wchar_t *ask = install
+        ? L"Install the Kiyo Studio virtual camera?\n\n"
+          L"Windows asks for an administrator next. It copies kiyo-vcam.dll to Program Files\\Kiyo Studio, registers one COM class "
+          L"(HKLM\\Software\\Classes\\CLSID\\" KIYO_VCAM_CLSID_STR L") and adds the camera \"Kiyo Studio\" for every user.\n\n"
+          L"Apps then see this preview, with its picture effects. UNINSTALL removes all of it."
+        : L"Uninstall the Kiyo Studio virtual camera?\n\nWindows asks for an administrator next. It removes the camera, the COM class and the DLL.";
+    if (MessageBoxW(g_wnd, ask, L"Kiyo Studio", MB_OKCANCEL | MB_ICONQUESTION) != IDOK) return;
+    wchar_t sys[MAX_PATH];
+    GetSystemDirectoryW(sys, MAX_PATH);
+    std::wstring ps = std::wstring(sys) + L"\\WindowsPowerShell\\v1.0\\powershell.exe";
+    std::wstring args = L"-NoProfile -ExecutionPolicy Bypass -File \"" + script + L"\" -Pause";
+    SHELLEXECUTEINFOW se = {sizeof se};
+    se.hwnd = g_wnd;
+    se.lpVerb = L"runas";
+    se.lpFile = ps.c_str();
+    se.lpParameters = args.c_str();
+    se.nShow = SW_SHOWNORMAL;
+    if (ShellExecuteExW(&se)) set_msg(install ? L"Installing in the PowerShell window; this card updates when it is done." : L"Uninstalling in the PowerShell window\x2026");
+    else set_msg(GetLastError() == ERROR_CANCELLED ? L"Cancelled: nothing changed." : L"Could not start PowerShell as administrator.", true);
+}
+
 static std::wstring settings_path() {
     wchar_t home[MAX_PATH] = L".";
     GetEnvironmentVariableW(L"USERPROFILE", home, MAX_PATH);
@@ -474,6 +847,22 @@ static void reg_put(const wchar_t *name, DWORD v) {
     swprintf(buf, 32, L"%lu", (unsigned long)v);
     WritePrivateProfileStringW(L"studio", name, buf, settings_path().c_str());
 }
+static void fx_load() {
+    for (int i = 0; i < FX_N; i++) {
+        std::wstring k = L"Fx" + std::wstring(FX_DEFS[i].label);
+        DWORD v = reg_get(k.c_str(), (DWORD)(FX_DEFS[i].def + 1000));
+        long lv = (long)v - 1000;
+        g_fxv[i] = lv < FX_DEFS[i].lo ? FX_DEFS[i].lo : lv > FX_DEFS[i].hi ? FX_DEFS[i].hi : lv;
+    }
+    g_light = (int)(reg_get(L"FxLight", 0) % (sizeof LIGHTS / sizeof *LIGHTS));
+    g_overlay = (int)(reg_get(L"FxFrame", 0) % (sizeof FRAMES / sizeof *FRAMES));
+}
+static void fx_save() {
+    for (int i = 0; i < FX_N; i++) reg_put((L"Fx" + std::wstring(FX_DEFS[i].label)).c_str(), (DWORD)(g_fxv[i] + 1000));
+    reg_put(L"FxLight", (DWORD)g_light);
+    reg_put(L"FxFrame", (DWORD)g_overlay);
+}
+
 
 /* ---------- drawing helpers ---------- */
 static int S(double v) { return (int)(v * g_scale + 0.5); }
@@ -560,6 +949,9 @@ static int button_w(HDC d, const std::wstring &label) { return text_w(d, label, 
 
 /* ---------- layout and paint ---------- */
 struct Flow { HDC d; int x, w, y, top, bottom; };
+static void smart_x(Flow &f);
+static void presets_x(Flow &f);
+static void app_x(Flow &f);
 
 static void section(Flow &f, const std::wstring &title, const std::wstring &trailing = L"") {
     f.y += S(10);
@@ -667,7 +1059,7 @@ static void tab_bar(HDC d, RECT r, const std::vector<std::wstring> &tabs, const 
     }
 }
 
-static bool kiyo_driven() { return g_usb == L"1532:0e03" || g_usb == L"1532:0e05"; }
+static bool kiyo_driven() { return g_usb == L"1532:0e03" || g_usb == L"1532:0e05" || g_usb == L"1532:0e08"; }
 
 static void tab_razer(Flow &f) {
     if (g_ctl.empty()) {
@@ -688,10 +1080,12 @@ static void tab_razer(Flow &f) {
         toggle(in, L"Auto exposure", "auto-exposure-mode", 8, 1);
         toggle(in, L"Backlight compensation", "backlight-compensation", 1, 0);
         int bw1 = button_w(in.d, L"LOCK EXPOSURE"), bw2 = button_w(in.d, L"LOCK WHITE BALANCE");
-        outline_button(in.d, {in.x, in.y, in.x + bw1, in.y + S(26)}, L"LOCK EXPOSURE", C_NEON, false, L"");
-        outline_button(in.d, {in.x + bw1 + S(8), in.y, in.x + bw1 + S(8) + bw2, in.y + S(26)}, L"LOCK WHITE BALANCE", C_NEON, false, L"");
+        bool can = !g_paused && ctl("auto-exposure-mode") && ctl("exposure-time-abs");
+        bool canwb = !g_paused && ctl("auto-white-balance-temp") && ctl("white-balance-temp");
+        outline_button(in.d, {in.x, in.y, in.x + bw1, in.y + S(26)}, L"LOCK EXPOSURE", C_NEON, can, L"lock:expose");
+        outline_button(in.d, {in.x + bw1 + S(8), in.y, in.x + bw1 + S(8) + bw2, in.y + S(26)}, L"LOCK WHITE BALANCE", C_NEON, canwb, L"lock:wb");
         in.y += S(32);
-        para(in, L"Locks need kiyoctl autoexpose and autowb, not in the Windows version yet.", C_SECOND, f_small);
+        para(in, L"Meter once, then hold: stops the picture pumping (kiyoctl autoexpose / autowb).", C_SECOND, f_small);
     });
     card(f, [](Flow &in) {
         Ctl *ae = ctl("auto-exposure-mode"), *awb = ctl("auto-white-balance-temp"), *af = ctl("auto-focus");
@@ -705,6 +1099,71 @@ static void tab_razer(Flow &f) {
         slider(in, L"Focus", "focus-abs", L"", af && af->value == 1, L"AUTO");
         slider(in, L"Zoom", "zoom-abs", L"", false, L"");
     });
+}
+
+static void fx_slider(Flow &f, int i) {
+    const FxDef &x = FX_DEFS[i];
+    RECT r = {f.x, f.y, f.x + f.w, f.y + S(16)};
+    text(f.d, x.label, r, f_ui, C_TEXT);
+    wchar_t b[32];
+    swprintf(b, 32, x.fmt, g_fxv[i] / x.div);
+    text(f.d, b, r, f_mono, C_NEON, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+    f.y += S(20);
+    RECT tr = {f.x + S(6), f.y + S(5), f.x + f.w - S(6), f.y + S(9)};
+    fill(f.d, tr, C_SURFACE);
+    double t = (double)(g_fxv[i] - x.lo) / (double)(x.hi - x.lo);
+    int kx = tr.left + (int)((tr.right - tr.left) * t);
+    fill(f.d, {tr.left, tr.top, kx, tr.bottom}, C_NEON);
+    int dx = tr.left + (int)((tr.right - tr.left) * ((double)(x.def - x.lo) / (double)(x.hi - x.lo)));
+    line(f.d, dx, tr.top - S(3), dx, tr.bottom + S(3), C_SECOND);
+    std::string key = std::string("fx:") + x.key;
+    RECT kn = {kx - S(6), tr.top - S(5), kx + S(6), tr.bottom + S(5)};
+    HBRUSH br = CreateSolidBrush(g_drag_ctl == key ? C_GLOW : C_TEXT);
+    HPEN p = CreatePen(PS_SOLID, 1, C_CANVAS);
+    HGDIOBJ ob = SelectObject(f.d, br), op = SelectObject(f.d, p);
+    Ellipse(f.d, kn.left, kn.top, kn.right, kn.bottom);
+    SelectObject(f.d, ob);
+    SelectObject(f.d, op);
+    DeleteObject(br);
+    DeleteObject(p);
+    g_hits.push_back({{f.x, f.y - S(2), f.x + f.w, f.y + S(16)}, H_SLIDER, L"", key, x.lo, x.hi, tr});
+    f.y += S(22);
+}
+static void chip_row(Flow &f, const wchar_t *const *names, int n, int sel, const wchar_t *prefix) {
+    int x = f.x;
+    for (int i = 0; i < n; i++) {
+        std::wstring lab = names[i];
+        for (auto &c : lab) c = (wchar_t)towupper(c);
+        int w = button_w(f.d, lab);
+        if (x + w > f.x + f.w) { x = f.x; f.y += S(32); }
+        outline_button(f.d, {x, f.y, x + w, f.y + S(26)}, lab, i == sel ? C_NEON : C_SECOND, true, prefix + std::to_wstring(i));
+        x += w + S(8);
+    }
+    f.y += S(34);
+}
+static void tab_screen(Flow &f) {
+    section(f, L"Picture");
+    card(f, [](Flow &in) {
+        for (int i = 0; i < FX_N; i++) fx_slider(in, i);
+        int w = button_w(in.d, L"RESET PICTURE");
+        outline_button(in.d, {in.x, in.y, in.x + w, in.y + S(26)}, L"RESET PICTURE", C_SECOND, fx_changed() || g_light || g_overlay, L"fx:reset");
+        in.y += S(34);
+    });
+    section(f, L"Lighting");
+    chip_row(f, LIGHTS, (int)(sizeof LIGHTS / sizeof *LIGHTS), g_light, L"light:");
+    section(f, L"Frame");
+    chip_row(f, FRAMES, (int)(sizeof FRAMES / sizeof *FRAMES), g_overlay, L"frame:");
+    section(f, L"Nudge");
+    card(f, [](Flow &in) {
+        int w = button_w(in.d, L"NUDGE");
+        outline_button(in.d, {in.x, in.y, in.x + w, in.y + S(26)}, L"NUDGE", C_NEON, true, L"nudge");
+        in.y += S(34);
+        para(in, L"Shakes the picture for a moment and plays the buzz on this PC. On the Mac everyone in the call sees it; "
+                 L"on Windows it shakes this preview.", C_SECOND, f_small);
+    });
+    smart_x(f);
+    para(f, L"These effects change this preview and the Kiyo Studio virtual camera (APP tab). "
+            L"Apps that read the Razer Kiyo directly still get the plain picture; the hardware settings are on RAZER KIYO.", C_SECOND, f_small);
 }
 
 static void tab_presets(Flow &f) {
@@ -744,8 +1203,17 @@ static void tab_presets(Flow &f) {
         outline_button(f.d, {f.x, f.y, f.x + w1, f.y + S(26)}, L"SCREEN", C_NEON, true, L"preset:screen");
         outline_button(f.d, {f.x + w1 + S(8), f.y, f.x + w1 + S(8) + w2, f.y + S(26)}, L"CAMERA DEFAULTS", C_SECOND, true, L"preset:default");
         f.y += S(34);
-        para(f, L"SCREEN: filming a monitor, short manual exposure, auto focus off.", C_SECOND, f_small);
+        para(f, L"SCREEN: filming a monitor, 1.5 ms manual exposure (no glow), auto focus off; uses your saved screen focus when there is one.", C_SECOND, f_small);
     }
+    section(f, L"Screen Focus Memory");
+    {
+        int w1 = button_w(f.d, L"SAVE SCREEN FOCUS"), w2 = button_w(f.d, L"LOAD SCREEN FOCUS");
+        outline_button(f.d, {f.x, f.y, f.x + w1, f.y + S(26)}, L"SAVE SCREEN FOCUS", C_NEON, true, L"preset:screen save");
+        outline_button(f.d, {f.x + w1 + S(8), f.y, f.x + w1 + S(8) + w2, f.y + S(26)}, L"LOAD SCREEN FOCUS", C_SECOND, true, L"preset:screen");
+        f.y += S(34);
+        para(f, L"Focus on the screen (AUTOFOCUS or by hand, auto focus off), then SAVE. LOAD brings it back in about 3 s, no new sweep.", C_SECOND, f_small);
+    }
+    presets_x(f);
 }
 
 static void tab_cameras(Flow &f) {
@@ -770,11 +1238,17 @@ static void tab_cameras(Flow &f) {
     }
     card(f, [](Flow &in) {
         para(in, L"The preview follows the camera that the controls drive. Firmware is never flashed from this app. "
-                 L"The Kiyo Studio virtual camera (effects in Zoom, Teams, OBS) is Phase 2 on Windows.", C_SECOND, f_small);
+                 L"TEST scores this camera; COMPARE runs it on every camera; DEVICE shows what Windows knows.", C_SECOND, f_small);
     });
 }
 
 static void tab_capabilities(Flow &f) {
+    section(f, L"Quality");
+    {
+        static const wchar_t *Q[] = {L"best 1080p", L"fast 720p"};
+        chip_row(f, Q, 2, g_fast ? 1 : 0, L"quality:");
+        para(f, L"Fast 720p sends less to the PC and keeps the frame rate up on slow USB ports; Best 1080p is the default.", C_SECOND, f_small);
+    }
     section(f, L"Controls", std::to_wstring(g_ctl.size()) + L" found");
     card(f, [](Flow &in) {
         RECT h = {in.x, in.y, in.x + in.w, in.y + S(16)};
@@ -798,20 +1272,140 @@ static void tab_capabilities(Flow &f) {
 }
 
 static std::wstring g_kiyoctl_version;
+/* ---------- tray icon and launch at startup (per user, no admin) ---------- */
+static const wchar_t *RUN_KEY = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+static bool startup_get() {
+    HKEY k;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, RUN_KEY, 0, KEY_QUERY_VALUE, &k) != ERROR_SUCCESS) return false;
+    LONG r = RegQueryValueExW(k, L"KiyoStudio", NULL, NULL, NULL, NULL);
+    RegCloseKey(k);
+    return r == ERROR_SUCCESS;
+}
+static bool startup_set(bool on) {
+    HKEY k;
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, RUN_KEY, 0, NULL, 0, KEY_SET_VALUE, NULL, &k, NULL) != ERROR_SUCCESS) return false;
+    LONG r;
+    if (on) {
+        wchar_t p[MAX_PATH];
+        GetModuleFileNameW(NULL, p, MAX_PATH);
+        std::wstring v = L"\"" + std::wstring(p) + L"\" --background";
+        r = RegSetValueExW(k, L"KiyoStudio", 0, REG_SZ, (const BYTE *)v.c_str(), (DWORD)((v.size() + 1) * sizeof(wchar_t)));
+    } else {
+        r = RegDeleteValueW(k, L"KiyoStudio");
+        if (r == ERROR_FILE_NOT_FOUND) r = ERROR_SUCCESS;
+    }
+    RegCloseKey(k);
+    return r == ERROR_SUCCESS;
+}
+static void tray_apply(bool want) {
+    NOTIFYICONDATAW n = {};
+    n.cbSize = sizeof n;
+    n.hWnd = g_wnd;
+    n.uID = 1;
+    if (want && !g_tray_added) {
+        n.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
+        n.uCallbackMessage = WM_APP_TRAY;
+        n.hIcon = (HICON)LoadImageW(GetModuleHandleW(NULL), MAKEINTRESOURCEW(1), IMAGE_ICON, GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_DEFAULTCOLOR);
+        wcscpy_s(n.szTip, L"Kiyo Studio");
+        g_tray_added = Shell_NotifyIconW(NIM_ADD, &n) != FALSE;
+    } else if (!want && g_tray_added) {
+        Shell_NotifyIconW(NIM_DELETE, &n);
+        g_tray_added = false;
+    }
+}
+static void window_show() {
+    ShowWindow(g_wnd, IsIconic(g_wnd) ? SW_RESTORE : SW_SHOW);
+    SetForegroundWindow(g_wnd);
+    if (!g_terms_open && !g_paused && !g_cap_run) preview_start();
+}
+static void window_hide() {
+    ShowWindow(g_wnd, SW_HIDE);
+    preview_stop(); /* the camera light goes off while the window is hidden */
+}
+static void switch_row(Flow &in, const wchar_t *label, const wchar_t *sub, bool on, const wchar_t *id) {
+    RECT r = {in.x, in.y, in.x + in.w, in.y + S(30)};
+    text(in.d, label, {r.left, r.top, r.right - S(60), r.top + S(16)}, f_ui, C_TEXT);
+    text(in.d, sub, {r.left, r.top + S(16), r.right - S(60), r.bottom}, f_small, C_SECOND);
+    RECT sw = {r.right - S(44), r.top + S(5), r.right, r.top + S(25)};
+    angular(in.d, sw, on ? hex(0x1A3A14) : C_SURFACE, on ? C_NEON : C_BORDER, 1, 4);
+    int kx = on ? sw.right - S(18) : sw.left + S(2);
+    fill(in.d, {kx, sw.top + S(3), kx + S(16), sw.bottom - S(3)}, on ? C_NEON : C_SECOND);
+    g_hits.push_back({r, H_SWITCH, id, "", 0, 0, {}});
+    in.y += S(38);
+}
+
+static void installed_card(Flow &f);
+static int pins_row(HDC d, int x, int y, int right, bool arrange_button);
+
 static void tab_app(Flow &f) {
     section(f, L"Use in calls");
     card(f, [](Flow &in) {
         para(in, L"On Windows, pick the Razer Kiyo itself in Zoom, Teams or OBS: every setting made here stays in the camera. "
-                 L"The Kiyo Studio virtual camera with effects is Phase 2.", C_SECOND, f_small);
+                 L"Or pick \"Kiyo Studio\" (the opt-in virtual camera, below) to get the effects too.", C_SECOND, f_small);
+        int w = button_w(in.d, L"TEST IN BROWSER");
+        outline_button(in.d, {in.x, in.y, in.x + w, in.y + S(26)}, L"TEST IN BROWSER", C_NEON, true, L"browser");
+        in.y += S(34);
     });
     section(f, L"App");
     card(f, [](Flow &in) {
-        int w1 = button_w(in.d, L"CHECK FOR UPDATES"), w2 = button_w(in.d, L"OPEN PROFILES"), w3 = button_w(in.d, L"TERMS");
-        outline_button(in.d, {in.x, in.y, in.x + w1, in.y + S(26)}, L"CHECK FOR UPDATES", C_NEON, true, L"updates");
-        outline_button(in.d, {in.x + w1 + S(8), in.y, in.x + w1 + S(8) + w2, in.y + S(26)}, L"OPEN PROFILES", C_SECOND, true, L"openprofiles");
-        outline_button(in.d, {in.x + w1 + w2 + S(16), in.y, in.x + w1 + w2 + S(16) + w3, in.y + S(26)}, L"TERMS", C_SECOND, true, L"terms");
+        switch_row(in, L"Launch at startup", L"Starts with Windows, in the background.", g_startup, L"startup");
+        switch_row(in, L"Show icon in tray", g_tray ? L"Click it to open; closing the window keeps it running."
+                                                    : L"Off: open Kiyo Studio from the Start menu; closing the window quits.", g_tray, L"tray");
+        switch_row(in, L"Check for updates daily", L"One request a day to GitHub; nothing about you is sent.", g_update_daily, L"updatedaily");
+        struct B { const wchar_t *l; COLORREF c; const wchar_t *id; };
+        const B bs[] = {{L"CHECK FOR UPDATES", C_NEON, L"updates"}, {L"OPEN PROFILES", C_SECOND, L"openprofiles"},
+                        {L"TERMS", C_SECOND, L"terms"}, {L"OPEN BACKUPS", C_SECOND, L"openbackups"}};
+        int bx = in.x;
+        for (const B &bb : bs) { /* wraps to a new row when the card is narrow */
+            int bw = button_w(in.d, bb.l);
+            if (bx > in.x && bx + bw > in.x + in.w) { bx = in.x; in.y += S(34); }
+            outline_button(in.d, {bx, in.y, bx + bw, in.y + S(26)}, bb.l, bb.c, true, bb.id);
+            bx += bw + S(8);
+        }
         in.y += S(34);
-        para(in, L"Updates open the releases page; nothing downloads by itself.", C_SECOND, f_small);
+        para(in, L"A newer release opens its page; nothing downloads by itself.", C_SECOND, f_small);
+    });
+    static ULONGLONG vc_at;
+    static bool vc_inst, vc_ok;
+    if (GetTickCount64() - vc_at > 2000) { vc_at = GetTickCount64(); vc_inst = vcam_installed(); vc_ok = vcam_supported(); }
+    section(f, L"Virtual camera", vc_inst ? (g_vc_watching ? L"in use" : L"installed") : L"off");
+    card(f, [](Flow &in) {
+        if (!vc_ok && !vc_inst) { para(in, L"Needs Windows 11 (build 22000 or newer).", C_SECOND, f_small); return; }
+        para(in, vc_inst ? (g_vc_watching ? L"An app is using the Kiyo Studio camera now: it gets this preview with its picture effects (not mirrored, no frames or nudge)."
+                                          : L"Apps can pick \"Kiyo Studio\" as their camera. Keep this window open (or in the tray) to send the picture.")
+                         : L"Off. Lets Teams, Zoom or the browser use this preview with its effects. Installing asks Windows for an administrator once.",
+             C_SECOND, f_small);
+        const wchar_t *l = vc_inst ? L"UNINSTALL VIRTUAL CAMERA" : L"INSTALL VIRTUAL CAMERA";
+        int bw = button_w(in.d, l);
+        outline_button(in.d, {in.x, in.y, in.x + bw, in.y + S(26)}, l, vc_inst ? C_SECOND : C_NEON, true, vc_inst ? L"vcam:uninstall" : L"vcam:install");
+        in.y += S(34);
+    });
+    installed_card(f);
+    app_x(f);
+    auto bl = backup_list();
+    section(f, L"Backups", L"last " + std::to_wstring(bl.size()));
+    card(f, [&bl](Flow &in) {
+        if (bl.empty()) para(in, L"Every SAVE keeps the old version here (newest 20).", C_SECOND, f_small);
+        size_t shown = g_all_backups ? bl.size() : (bl.size() < 3 ? bl.size() : 3);
+        for (size_t i = 0; i < shown; i++) {
+            SYSTEMTIME u, t;
+            FileTimeToSystemTime(&bl[i].when, &u);
+            SystemTimeToTzSpecificLocalTime(NULL, &u, &t);
+            wchar_t when[64];
+            swprintf(when, 64, L"%04u-%02u-%02u %02u:%02u", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute);
+            int bw = button_w(in.d, L"RESTORE");
+            RECT r = {in.x, in.y, in.x + in.w - bw - S(8), in.y + S(26)};
+            text(in.d, bl[i].profile, r, f_ui, C_TEXT, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+            text(in.d, when, r, f_mono, C_SECOND, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+            outline_button(in.d, {in.x + in.w - bw, in.y, in.x + in.w, in.y + S(26)}, L"RESTORE", C_SECOND, true, L"restore:" + bl[i].file);
+            in.y += S(32);
+        }
+        if (bl.size() > 3) {
+            std::wstring lab = g_all_backups ? L"SHOW LAST 3" : L"SHOW " + std::to_wstring(bl.size() - 3) + L" OLDER";
+            int bw = button_w(in.d, lab);
+            outline_button(in.d, {in.x, in.y, in.x + bw, in.y + S(26)}, lab, C_SECOND, true, L"backups:more");
+            in.y += S(34);
+        }
     });
     section(f, L"Version");
     card(f, [](Flow &in) {
@@ -844,12 +1438,75 @@ static void draw_logo(HDC d, int cx, int cy, int r) {
     DeleteObject(p);
 }
 
+/* frame overlays, as on the Mac: u = min(W,H)/100 of the shown picture */
+static void draw_overlay(HDC d, RECT r) {
+    if (!g_overlay) return;
+    int W = r.right - r.left, H = r.bottom - r.top, u = (W < H ? W : H) / 100;
+    if (u < 1) u = 1;
+    const wchar_t *o = FRAMES[g_overlay];
+    HGDIOBJ ob = SelectObject(d, GetStockObject(NULL_BRUSH));
+    if (!wcscmp(o, L"neon") || !wcscmp(o, L"gold")) {
+        bool neon = !wcscmp(o, L"neon");
+        int in = neon ? 3 * u : 4 * u / 2;
+        for (int k = 0; k < (neon ? 3 : 1); k++) { /* a soft glow: wider, darker strokes under the line */
+            COLORREF c = neon ? (k == 0 ? hex(0x1B5512) : k == 1 ? hex(0x2E9A1E) : C_NEON) : hex(0xC9A227);
+            int pw = neon ? (int)(u * (3.0 - k) + 1) : 4 * u;
+            HPEN p = CreatePen(PS_SOLID, pw, c);
+            HGDIOBJ op = SelectObject(d, p);
+            if (neon) RoundRect(d, r.left + in, r.top + in, r.right - in, r.bottom - in, 8 * u, 8 * u);
+            else Rectangle(d, r.left + in, r.top + in, r.right - in, r.bottom - in);
+            SelectObject(d, op);
+            DeleteObject(p);
+        }
+        if (!neon) {
+            HPEN p = CreatePen(PS_SOLID, u / 3 + 1, hex(0xF5E6A8));
+            HGDIOBJ op = SelectObject(d, p);
+            Rectangle(d, r.left + 52 * u / 10, r.top + 52 * u / 10, r.right - 52 * u / 10, r.bottom - 52 * u / 10);
+            SelectObject(d, op);
+            DeleteObject(p);
+        }
+    } else if (!wcscmp(o, L"polaroid")) { /* off-white border: 5u on three sides, 16u at the bottom */
+        COLORREF pc = RGB(247, 245, 237);
+        fill(d, {r.left, r.top, r.right, r.top + 5 * u}, pc);
+        fill(d, {r.left, r.bottom - 16 * u, r.right, r.bottom}, pc);
+        fill(d, {r.left, r.top, r.left + 5 * u, r.bottom}, pc);
+        fill(d, {r.right - 5 * u, r.top, r.right, r.bottom}, pc);
+    } else if (!wcscmp(o, L"hearts")) { /* hearts along the edges every 9u, 7u tall, colors from a fixed seed (7) */
+        HFONT hf = CreateFontW(-7 * u, 0, 0, 0, FW_BOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0, ANTIALIASED_QUALITY, 0, L"Segoe UI Symbol");
+        HGDIOBJ of = SelectObject(d, hf);
+        SetBkMode(d, TRANSPARENT);
+        const COLORREF pinks[] = {RGB(255, 79, 154), RGB(255, 143, 184), RGB(232, 62, 108), RGB(255, 95, 162)};
+        unsigned seed = 7;
+        auto heart = [&](int cx, int cy) {
+            seed = seed * 1103515245u + 12345u;
+            SetTextColor(d, pinks[(seed >> 16) & 3]);
+            RECT hr = {cx - 5 * u, cy - 5 * u, cx + 5 * u, cy + 5 * u};
+            DrawTextW(d, L"\x2665", 1, &hr, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP);
+        };
+        int e = 4 * u;
+        for (int x = r.left + e; x <= r.right - e; x += 9 * u) { heart(x, r.top + e); heart(x, r.bottom - e); }
+        for (int y = r.top + e + 9 * u; y <= r.bottom - e - 9 * u; y += 9 * u) { heart(r.left + e, y); heart(r.right - e, y); }
+        SelectObject(d, of);
+        DeleteObject(hf);
+    } else if (!wcscmp(o, L"film")) {
+        int bar = 9 * u;
+        fill(d, {r.left, r.top, r.right, r.top + bar}, RGB(0, 0, 0));
+        fill(d, {r.left, r.bottom - bar, r.right, r.bottom}, RGB(0, 0, 0));
+        int hw = 3 * u, hh = bar * 4 / 10;
+        for (int x = r.left + 2 * u; x + hw < r.right; x += 6 * u) {
+            fill(d, {x, r.top + (bar - hh) / 2, x + hw, r.top + (bar + hh) / 2}, hex(0xE8E8E8));
+            fill(d, {x, r.bottom - (bar + hh) / 2, x + hw, r.bottom - (bar - hh) / 2}, hex(0xE8E8E8));
+        }
+    }
+    SelectObject(d, ob);
+}
+
 static void paint_preview(HDC d, RECT pr) {
     fill(d, pr, C_CANVAS);
     for (int x = pr.left; x < pr.right; x += S(28)) line(d, x, pr.top, x, pr.bottom, C_GRID);
     for (int y = pr.top; y < pr.bottom; y += S(28)) line(d, pr.left, y, pr.right, y, C_GRID);
     int pad = S(18);
-    int aw = pr.right - pr.left - 2 * pad, ah = pr.bottom - pr.top - 2 * pad - S(44);
+    int aw = pr.right - pr.left - 2 * pad, ah = pr.bottom - pr.top - 2 * pad - S(84);
     int w = aw, h = aw * 9 / 16;
     if (h > ah) { h = ah; w = ah * 16 / 9; }
     RECT pic = {pr.left + (pr.right - pr.left - w) / 2, pr.top + pad, 0, 0};
@@ -859,13 +1516,19 @@ static void paint_preview(HDC d, RECT pr) {
     int fw, fh;
     double fps;
     std::wstring err;
+    bool pv_draw = false;
     {
         std::lock_guard<std::mutex> l(g_fmx);
         fw = g_fw;
         fh = g_fh;
         fps = g_fps;
         err = g_cap_err;
-        if (fw && fh && !g_paused) {
+        /* copy the frame and let go: drawing 1080p with HALFTONE under g_fmx stalled the capture thread ~27 ms a frame */
+        pv_draw = fw && fh && !g_paused && g_frame.size() >= (size_t)fw * fh * 4;
+        if (pv_draw) g_pvbuf.assign(g_frame.begin(), g_frame.begin() + (size_t)fw * fh * 4);
+    }
+    {
+        if (pv_draw) {
             BITMAPINFO bi = {};
             bi.bmiHeader.biSize = sizeof bi.bmiHeader;
             bi.bmiHeader.biWidth = fw;
@@ -879,8 +1542,25 @@ static void paint_preview(HDC d, RECT pr) {
             int dx = pic.left + (w - dw) / 2, dy = pic.top + (h - dh) / 2;
             SetStretchBltMode(d, HALFTONE);
             SetBrushOrgEx(d, 0, 0, NULL);
-            if (g_mirror) StretchDIBits(d, dx + dw - 1, dy, -dw, dh, 0, 0, fw, fh, g_frame.data(), &bi, DIB_RGB_COLORS, SRCCOPY);
-            else StretchDIBits(d, dx, dy, dw, dh, 0, 0, fw, fh, g_frame.data(), &bi, DIB_RGB_COLORS, SRCCOPY);
+            const BYTE *px = g_pvbuf.data();
+            if (fx_active()) {
+                g_fxbuf.resize(g_pvbuf.size());
+                fx_apply(g_pvbuf.data(), g_fxbuf.data(), fw, fh);
+                px = g_fxbuf.data();
+            }
+            int sx = dx, sy = dy, sw = dw, sh = dh, clip = SaveDC(d);
+            ULONGLONG now = GetTickCount64();
+            if (now < g_shake_until) { /* NUDGE, the Mac's formula: 6% zoom, fading wobble for 0.8 s */
+                double left = (g_shake_until - now) / 1000.0, t = 0.8 - left, fade = left / 0.8, amp = dw * 0.022 * fade;
+                sw = (int)(dw * 1.06); sh = (int)(dh * 1.06);
+                sx = dx - (sw - dw) / 2 + (int)(amp * sin(t * 70));
+                sy = dy - (sh - dh) / 2 + (int)(amp * 0.6 * sin(t * 53 + 1));
+                IntersectClipRect(d, dx, dy, dx + dw, dy + dh);
+            }
+            if (g_mirror) StretchDIBits(d, sx + sw - 1, sy, -sw, sh, 0, 0, fw, fh, px, &bi, DIB_RGB_COLORS, SRCCOPY);
+            else StretchDIBits(d, sx, sy, sw, sh, 0, 0, fw, fh, px, &bi, DIB_RGB_COLORS, SRCCOPY);
+            draw_overlay(d, {dx, dy, dx + dw, dy + dh});
+            RestoreDC(d, clip);
         }
     }
     angular(d, pic, CLR_INVALID, C_BORDER);
@@ -923,7 +1603,27 @@ static void paint_preview(HDC d, RECT pr) {
         g_hits.push_back({r, H_SWITCH, q.id, "", 0, 0, {}});
         x += bw + S(8);
     }
-    text(d, L"Mirror flips this preview only, as on the Mac.", {x + S(6), y, pic.right, y + S(28)}, f_small, C_SECOND);
+    /* the effects that are on, as chips; a click turns that one off (as the Mac's effect chips) */
+    std::vector<std::pair<std::wstring, std::wstring>> chips;
+    if (g_light) chips.push_back({std::wstring(L"LIGHT \x00B7 ") + LIGHTS[g_light], L"light:0"});
+    if (g_overlay) chips.push_back({std::wstring(L"FRAME \x00B7 ") + FRAMES[g_overlay], L"frame:0"});
+    if (fx_changed()) chips.push_back({L"PICTURE", L"fx:sliders"});
+    if (std::atomic_load(&g_lut)) chips.push_back({L"LUT", L"lut:off"});
+    if (g_follow) chips.push_back({L"FOLLOW ME", L"follow"});
+    fx_chips(chips);
+    for (auto &c : chips) {
+        std::wstring s = c.first + L"  \x2715";
+        for (auto &ch : s) ch = (wchar_t)towupper(ch);
+        int bw = text_w(d, s, f_monob) + S(22);
+        if (x + bw > pic.right) break;
+        RECT r = {x, y, x + bw, y + S(28)};
+        angular(d, r, hex(0x14240F), C_GLOW, 1, 6);
+        text(d, s, r, f_monob, C_GLOW, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        g_hits.push_back({r, H_BUTTON, c.second, "", 0, 0, {}});
+        x += bw + S(8);
+    }
+    pins_row(d, pic.left, y + S(36), pic.right, true); /* favorites: right-click a switch or tab to pin it */
+    if (chips.empty()) text(d, L"Mirror flips this preview only, as on the Mac.", {x + S(6), y, pic.right, y + S(28)}, f_small, C_SECOND);
 }
 
 static void paint_terms(HDC d, RECT c) {
@@ -953,6 +1653,12 @@ static void paint_terms(HDC d, RECT c) {
          f_small, C_SECOND);
 }
 
+#include "studio-x.inc"
+#include "studio-fx-ui.inc"
+static void button(const std::wstring &id);
+static void flip_switch(const std::wstring &id);
+#include "studio-pins.inc"
+
 static void paint(HDC d, RECT c) {
     g_hits.clear();
     fill(d, c, C_CANVAS);
@@ -979,12 +1685,14 @@ static void paint(HDC d, RECT c) {
     fill(d, sb, C_SURFACE);
     line(d, sb.left, sb.top, sb.left, sb.bottom, C_BORDER);
     RECT tabs = {sb.left, sb.top, sb.right, sb.top + S(38)};
-    tab_bar(d, tabs, {L"CAMERA", L"EFFECTS", L"APP"}, g_tab, H_TAB, f_monob);
+    if (tab_hidden(g_tab)) g_tab = L"APP";
+    tab_bar(d, tabs, tabs_shown(), g_tab, H_TAB, f_monob);
     int y = tabs.bottom;
-    if (g_tab != L"APP") {
+    if (g_tab != L"APP" && g_tab != L"COACH" && g_tab != L"CHECK") {
         RECT subs = {sb.left, y, sb.right, y + S(32)};
-        if (g_tab == L"CAMERA") tab_bar(d, subs, {L"CAMERAS", L"CAPABILITIES"}, g_sub_cam, H_SUB, f_monos);
-        else tab_bar(d, subs, {L"RAZER KIYO", L"PRESETS"}, g_sub_fx, H_SUB, f_monos);
+        if (g_tab == L"CAMERA") tab_bar(d, subs, {L"CAMERAS", L"CAPABILITIES", L"TEST", L"COMPARE", L"DEVICE"}, g_sub_cam, H_SUB, f_monos);
+        else if (g_tab == L"STYLE") tab_bar(d, subs, {L"MASKS", L"FRAMES", L"GESTURES", L"ANALYSIS"}, g_sub_style, H_SUB, f_monos);
+        else tab_bar(d, subs, {L"RAZER KIYO", L"PRESETS", L"SCREEN"}, g_sub_fx, H_SUB, f_monos);
         y = subs.bottom;
     }
     int prof = S(86);
@@ -994,8 +1702,15 @@ static void paint(HDC d, RECT c) {
     Flow f = {d, content.left + S(14), (content.right - content.left) - S(28), content.top + S(8) - g_scroll, content.top, content.bottom};
     size_t first = g_hits.size();
     if (g_tab == L"CAMERA" && g_sub_cam == L"CAMERAS") tab_cameras(f);
+    else if (g_tab == L"CAMERA" && g_sub_cam == L"TEST") tab_test(f);
+    else if (g_tab == L"CAMERA" && g_sub_cam == L"COMPARE") tab_compare(f);
+    else if (g_tab == L"CAMERA" && g_sub_cam == L"DEVICE") tab_device(f);
     else if (g_tab == L"CAMERA") tab_capabilities(f);
-    else if (g_tab == L"EFFECTS" && g_sub_fx == L"RAZER KIYO") tab_razer(f);
+    else if (g_tab == L"COACH") tab_coach(f);
+    else if (g_tab == L"STYLE") tab_style(f);
+    else if (g_tab == L"CHECK") tab_check(f);
+    else if (g_tab == L"EFFECTS" && g_sub_fx == L"RAZER KIYO") { tab_razer(f); pro_x(f); }
+    else if (g_tab == L"EFFECTS" && g_sub_fx == L"SCREEN") { tab_screen(f); fx_screen_x(f); }
     else if (g_tab == L"EFFECTS") tab_presets(f);
     else tab_app(f);
     RestoreDC(d, save);
@@ -1065,6 +1780,13 @@ static void slider_at(const Hit &h, int x) {
     if (t < 0) t = 0;
     if (t > 1) t = 1;
     long v = h.lo + (long)(t * (double)(h.hi - h.lo) + 0.5);
+    if (fx_slider_at(h.ctl, v)) { InvalidateRect(g_wnd, NULL, FALSE); return; }
+    if (h.ctl.rfind("fx:", 0) == 0) { /* a preview effect, not a camera control */
+        for (int i = 0; i < FX_N; i++) if (h.ctl == std::string("fx:") + FX_DEFS[i].key) g_fxv[i] = v;
+        fx_save();
+        InvalidateRect(g_wnd, NULL, FALSE);
+        return;
+    }
     set_control(h.ctl, v);
     InvalidateRect(g_wnd, NULL, FALSE);
 }
@@ -1099,13 +1821,119 @@ static void profile_menu() {
     InvalidateRect(g_wnd, NULL, FALSE);
 }
 
+static void nudge() {
+    static std::vector<BYTE> wav;
+    if (wav.empty()) {
+        const int rate = 44100, n = (int)(rate * 0.55);
+        std::vector<short> pcm((size_t)n);
+        double phase = 0;
+        for (int i = 0; i < n; i++) {
+            double t = (double)i / rate;
+            int part = t < 0.22 ? 0 : 1;
+            double local = part == 0 ? t : t - 0.26, base = part == 0 ? 660.0 : 880.0;
+            double lf = local / 0.22 < 1 ? local / 0.22 : 1;
+            double f = base * (1 - 0.35 * lf) * (1 + 0.04 * sin(2 * 3.14159265358979 * 28 * t));
+            phase += 2 * 3.14159265358979 * f / rate;
+            double a = local / 0.01 < 1 ? local / 0.01 : 1, z = 1 - local / (part == 0 ? 0.22 : 0.29);
+            double env = local < 0 ? 0 : a * (z > 0 ? z : 0);
+            double v = (sin(phase) * 0.7 + sin(phase * 2) * 0.2) * env * 0.5;
+            pcm[(size_t)i] = (short)((v < -1 ? -1 : v > 1 ? 1 : v) * 32767);
+        }
+        auto u32 = [&](DWORD x) { for (int k = 0; k < 4; k++) wav.push_back((BYTE)(x >> (8 * k))); };
+        auto u16 = [&](WORD x) { wav.push_back((BYTE)x); wav.push_back((BYTE)(x >> 8)); };
+        auto tag = [&](const char *s) { wav.insert(wav.end(), s, s + 4); };
+        DWORD bytes = (DWORD)(pcm.size() * 2);
+        tag("RIFF"); u32(36 + bytes); tag("WAVE"); tag("fmt "); u32(16); u16(1); u16(1); u32(rate); u32(rate * 2); u16(2); u16(16);
+        tag("data"); u32(bytes);
+        const BYTE *pb = (const BYTE *)pcm.data();
+        wav.insert(wav.end(), pb, pb + bytes);
+    }
+    PlaySoundW((LPCWSTR)wav.data(), NULL, SND_MEMORY | SND_ASYNC | SND_NODEFAULT);
+    if (g_fxe) fxe_confetti(g_fxe); /* the engine shakes the frame itself (preview and virtual camera) and throws confetti */
+    else {
+        g_shake_until = GetTickCount64() + 800;
+        SetTimer(g_wnd, TIMER_SHAKE, 16, NULL);
+    }
+}
+
+/* updates: one request to GitHub's public releases API; nothing about the user is sent */
+static int ver_cmp(const std::wstring &a, const std::wstring &b) {
+    int x[3] = {}, y[3] = {};
+    swscanf(a.c_str() + (a.size() && a[0] == L'v'), L"%d.%d.%d", &x[0], &x[1], &x[2]);
+    swscanf(b.c_str() + (b.size() && b[0] == L'v'), L"%d.%d.%d", &y[0], &y[1], &y[2]);
+    for (int i = 0; i < 3; i++) if (x[i] != y[i]) return x[i] < y[i] ? -1 : 1;
+    return 0;
+}
+static std::wstring g_latest;
+static void update_check(bool manual) {
+    std::thread([manual] {
+        std::string body;
+        HINTERNET s = WinHttpOpen(L"KiyoStudio-Windows", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, NULL, NULL, 0), c = NULL, r = NULL;
+        if (s) c = WinHttpConnect(s, L"api.github.com", INTERNET_DEFAULT_HTTPS_PORT, 0);
+        if (c) r = WinHttpOpenRequest(c, L"GET", L"/repos/maumoya/Kiyo-Studio-WIN/releases/latest", NULL, NULL, NULL, WINHTTP_FLAG_SECURE);
+        if (r && WinHttpSendRequest(r, L"Accept: application/vnd.github+json\r\n", (DWORD)-1, NULL, 0, 0, 0) && WinHttpReceiveResponse(r, NULL)) {
+            DWORD n = 0;
+            while (WinHttpQueryDataAvailable(r, &n) && n && body.size() < 1 << 20) {
+                std::string b(n, 0);
+                DWORD got = 0;
+                if (!WinHttpReadData(r, &b[0], n, &got) || !got) break;
+                body.append(b, 0, got);
+            }
+        }
+        if (r) WinHttpCloseHandle(r);
+        if (c) WinHttpCloseHandle(c);
+        if (s) WinHttpCloseHandle(s);
+        size_t k = body.find("\"tag_name\"");
+        WPARAM res = 2;
+        if (k != std::string::npos) {
+            size_t a = body.find('"', body.find(':', k) + 1), b = a == std::string::npos ? a : body.find('"', a + 1);
+            if (b != std::string::npos) {
+                std::string tag = body.substr(a + 1, b - a - 1);
+                g_latest.assign(tag.begin(), tag.end());
+                res = ver_cmp(g_latest, BUNDLE_VERSION) > 0 ? 1 : 0;
+            }
+        }
+        PostMessageW(g_wnd, WM_APP_UPDATE, res, manual);
+    }).detach();
+}
+
 static void button(const std::wstring &id) {
+    if (pins_button(id) || inst_button(id) || button_x(id) || fx_button(id)) { InvalidateRect(g_wnd, NULL, FALSE); return; }
     if (id == L"refresh") { refresh(); set_msg(L"Reading the camera\x2026"); }
+    else if (id == L"fx:reset") { for (int i = 0; i < FX_N; i++) g_fxv[i] = FX_DEFS[i].def; g_light = g_overlay = 0; fx_save(); }
+    else if (id == L"fx:sliders") { for (int i = 0; i < FX_N; i++) g_fxv[i] = FX_DEFS[i].def; fx_save(); }
+    else if (id == L"nudge") nudge();
+    else if (id.rfind(L"quality:", 0) == 0) {
+        g_fast = _wtoi(id.c_str() + 8) == 1;
+        reg_put(L"Quality", g_fast ? 1 : 0);
+        if (g_cap_run) preview_start();
+        set_msg(g_fast ? L"Quality: Fast 720p." : L"Quality: Best 1080p.");
+    } else if (id == L"browser") ShellExecuteW(g_wnd, L"open", L"https://webcamtests.com/", NULL, NULL, SW_SHOWNORMAL);
+    else if (id == L"vcam:install" || id == L"vcam:uninstall") vcam_admin(id == L"vcam:install");
+    else if (id == L"openbackups") ShellExecuteW(g_wnd, L"open", backup_dir().c_str(), NULL, NULL, SW_SHOWNORMAL);
+    else if (id == L"backups:more") g_all_backups = !g_all_backups;
+    else if (id.rfind(L"restore:", 0) == 0) {
+        std::wstring f = id.substr(8);
+        if (f.size() > 24) {
+            std::wstring name = f.substr(0, f.size() - 24);
+            backup_profile(name); /* the current one is backed up first, as on the Mac */
+            if (CopyFileW((backup_dir() + L"\\" + f).c_str(), profile_file(name).c_str(), FALSE)) {
+                g_profile = name;
+                enqueue(L"load " + quoted(profile_file(name)), TAG_REFRESH_AFTER);
+                g_unsaved = false;
+                set_msg(L"Restored " + name + L" from its backup and applied it.");
+            } else set_msg(L"Could not restore that backup.", true);
+        }
+    } else if (id.rfind(L"light:", 0) == 0) { g_light = _wtoi(id.c_str() + 6); fx_save(); }
+    else if (id.rfind(L"frame:", 0) == 0) { g_overlay = _wtoi(id.c_str() + 6); fx_save(); }
     else if (id == L"straight") exclusive_job(L"straight", L"STRAIGHT LENS: kiyoctl is measuring the 3x3 sharpness grid");
     else if (id == L"autofocus") exclusive_job(L"autofocus", L"AUTOFOCUS: kiyoctl is finding the sharpest focus");
+    else if (id == L"lock:expose") { enqueue(L"autoexpose", TAG_REFRESH_AFTER); set_msg(L"Metering exposure once, then holding it\x2026"); }
+    else if (id == L"lock:wb") { enqueue(L"autowb", TAG_REFRESH_AFTER); set_msg(L"Metering white balance once, then holding it\x2026"); }
     else if (id.rfind(L"zoom:", 0) == 0) set_control("zoom-abs", _wtol(id.c_str() + 5));
     else if (id.rfind(L"preset:", 0) == 0) { enqueue(L"preset " + id.substr(7), TAG_REFRESH_AFTER); mark_changed(); }
     else if (id == L"profile:SAVE") {
+        backup_profile(g_profile);
         enqueue(L"save " + quoted(profile_file(g_profile)));
         g_unsaved = false;
     } else if (id == L"profile:REVERT") {
@@ -1117,7 +1945,7 @@ static void button(const std::wstring &id) {
             enqueue(L"focus 197", TAG_REFRESH_AFTER);
             mark_changed();
         }
-    } else if (id == L"updates") ShellExecuteW(g_wnd, L"open", L"https://github.com/maumoya/Kiyo-Studio-WIN/releases", NULL, NULL, SW_SHOWNORMAL);
+    } else if (id == L"updates") { update_check(true); set_msg(L"Checking GitHub for a newer release\x2026"); }
     else if (id == L"openprofiles") ShellExecuteW(g_wnd, L"open", profile_dir().c_str(), NULL, NULL, SW_SHOWNORMAL);
     else if (id == L"terms") { g_terms_open = true; g_terms_scroll = 0; }
     else if (id == L"terms:ok") {
@@ -1131,13 +1959,30 @@ static void button(const std::wstring &id) {
     InvalidateRect(g_wnd, NULL, FALSE);
 }
 
+static void flip_switch(const std::wstring &id) {
+    if (switch_x(id) || fx_switch(id)) {}
+    else if (id == L"mirror") { g_mirror = !g_mirror; reg_put(L"Mirror", g_mirror); }
+    else if (id == L"updatedaily") {
+        g_update_daily = !g_update_daily;
+        reg_put(L"UpdateDaily", g_update_daily);
+        if (g_update_daily) update_check(false);
+    } else if (id == L"tray") {
+        g_tray = !g_tray;
+        reg_put(L"TrayIcon", g_tray);
+        tray_apply(g_tray);
+        set_msg(g_tray ? L"Tray icon on." : L"Tray icon off.");
+    } else if (id == L"startup") {
+        if (startup_set(!g_startup)) { g_startup = startup_get(); set_msg(g_startup ? L"Kiyo Studio starts with Windows." : L"Kiyo Studio no longer starts with Windows."); }
+        else set_msg(L"Could not change the startup setting.", true);
+    }
+}
 static void click(POINT p) {
     for (size_t i = g_hits.size(); i-- > 0;) {
         Hit &h = g_hits[i];
         if (!PtInRect(&h.r, p)) continue;
         switch (h.kind) {
         case H_TAB: g_tab = h.id; g_scroll = 0; break;
-        case H_SUB: (g_tab == L"CAMERA" ? g_sub_cam : g_sub_fx) = h.id; g_scroll = 0; break;
+        case H_SUB: (g_tab == L"CAMERA" ? g_sub_cam : g_tab == L"STYLE" ? g_sub_style : g_sub_fx) = h.id; g_scroll = 0; break;
         case H_TOGGLE: set_control(h.ctl, _wtol(h.id.c_str())); flush_pending(); KillTimer(g_wnd, TIMER_DEBOUNCE);
             enqueue(L"show --json", TAG_SHOW); break;
         case H_SLIDER: g_drag = (int)i; g_drag_ctl = h.ctl; SetCapture(g_wnd); slider_at(h, p.x); break;
@@ -1150,7 +1995,7 @@ static void click(POINT p) {
             set_msg(L"Controls now drive camera " + h.id + L".");
             break;
         }
-        case H_SWITCH: if (h.id == L"mirror") { g_mirror = !g_mirror; reg_put(L"Mirror", g_mirror); } break;
+        case H_SWITCH: flip_switch(h.id); break;
         case H_PROFILE: profile_menu(); break;
         }
         InvalidateRect(g_wnd, NULL, FALSE);
@@ -1158,10 +2003,114 @@ static void click(POINT p) {
     }
 }
 
+/* kiyostudio:// links, as on the Mac: open, mirror/on|off|toggle, profile/<name>, nudge, straight.
+   camera/off|on|toggle (privacy). blur needs a segmentation model, which is not admitted (docs/PARITY.md). */
+static void open_link(std::wstring u) {
+    const std::wstring pre = L"kiyostudio://";
+    if (_wcsnicmp(u.c_str(), pre.c_str(), pre.size())) return;
+    u = u.substr(pre.size());
+    while (!u.empty() && (u.back() == L'/' || u.back() == L'"')) u.pop_back();
+    std::wstring a = u.substr(0, u.find(L'/')), b = u.find(L'/') == std::wstring::npos ? L"" : u.substr(u.find(L'/') + 1);
+    for (size_t i; (i = b.find(L"%20")) != std::wstring::npos;) b.replace(i, 3, L" ");
+    if (a == L"open" || a.empty()) window_show();
+    else if (a == L"mirror") { g_mirror = b == L"on" ? true : b == L"off" ? false : !g_mirror; reg_put(L"Mirror", g_mirror); }
+    else if (a == L"nudge") nudge();
+    else if (a == L"camera") enqueue(L"privacy " + std::wstring(b == L"off" ? L"on" : b == L"on" ? L"off" : L"toggle") + L" --via link");
+    else if (a == L"straight") button(L"straight");
+    else if (a == L"profile" && !b.empty()) {
+        if (GetFileAttributesW(profile_file(b).c_str()) == INVALID_FILE_ATTRIBUTES) { set_msg(L"No profile named " + b + L".", true); return; }
+        g_profile = b;
+        enqueue(L"load " + quoted(profile_file(b)), TAG_REFRESH_AFTER);
+        g_unsaved = false;
+        set_msg(L"Loading profile " + b + L"\x2026");
+    } else set_msg(L"Kiyo Studio does not know the link kiyostudio://" + u + L".", true);
+    InvalidateRect(g_wnd, NULL, FALSE);
+}
+/* the per-user link registration (HKCU, no admin): points kiyostudio:// at this exe */
+static void link_register(const std::wstring &exe) {
+    HKEY k;
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, L"Software\\Classes\\kiyostudio", 0, NULL, 0, KEY_WRITE, NULL, &k, NULL) != ERROR_SUCCESS) return;
+    const wchar_t *desc = L"URL:Kiyo Studio link";
+    RegSetValueExW(k, NULL, 0, REG_SZ, (const BYTE *)desc, (DWORD)((wcslen(desc) + 1) * 2));
+    RegSetValueExW(k, L"URL Protocol", 0, REG_SZ, (const BYTE *)L"", 2);
+    RegCloseKey(k);
+    std::wstring c = L"\"" + exe + L"\" \"%1\"";
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, L"Software\\Classes\\kiyostudio\\shell\\open\\command", 0, NULL, 0, KEY_WRITE, NULL, &k, NULL) != ERROR_SUCCESS) return;
+    RegSetValueExW(k, NULL, 0, REG_SZ, (const BYTE *)c.c_str(), (DWORD)((c.size() + 1) * 2));
+    RegCloseKey(k);
+}
+
+/* Shift+right-click on the tray icon: every option (the 0.5 menu) */
+static void tray_full_menu(HWND w) {
+    HMENU mn = CreatePopupMenu();
+    AppendMenuW(mn, MF_STRING, 1, L"Open Kiyo Studio");
+    AppendMenuW(mn, MF_SEPARATOR, 0, NULL);
+    AppendMenuW(mn, MF_STRING | (g_mirror ? MF_CHECKED : 0), 3, L"Mirror preview");
+    AppendMenuW(mn, MF_STRING | (fx_changed() || g_light || g_overlay ? 0 : MF_GRAYED), 4, L"No effects");
+    AppendMenuW(mn, MF_STRING, 6, L"Nudge");
+    AppendMenuW(mn, MF_STRING | (g_privacy ? MF_CHECKED : 0), 7, L"Camera off (Ctrl+Alt+K)");
+    bool cam = !g_ctl.empty() && !g_paused;
+    AppendMenuW(mn, MF_STRING | (cam ? 0 : MF_GRAYED), 5, L"Straight lens (197)");
+    HMENU zm = CreatePopupMenu();
+    Ctl *z = ctl("zoom-abs");
+    const int zs[] = {100, 110, 120, 140};
+    for (int i = 0; i < 4; i++) {
+        wchar_t b[16];
+        swprintf(b, 16, L"%.1f\x00D7", zs[i] / 100.0);
+        bool ok = z && zs[i] >= z->min && zs[i] <= z->max;
+        AppendMenuW(zm, MF_STRING | (ok ? 0 : MF_GRAYED) | (z && z->value == zs[i] ? MF_CHECKED : 0), 10 + i, b);
+    }
+    AppendMenuW(mn, MF_POPUP | (z ? 0 : MF_GRAYED), (UINT_PTR)zm, L"Zoom");
+    AppendMenuW(mn, MF_SEPARATOR, 0, NULL);
+    AppendMenuW(mn, MF_STRING, 2, L"Quit");
+    POINT p;
+    GetCursorPos(&p);
+    SetForegroundWindow(w);
+    int c = TrackPopupMenu(mn, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_NONOTIFY, p.x, p.y, 0, w, NULL);
+    DestroyMenu(mn);
+    PostMessageW(w, WM_NULL, 0, 0);
+    if (c == 1) window_show();
+    else if (c == 2) DestroyWindow(w);
+    else if (c == 3) { g_mirror = !g_mirror; reg_put(L"Mirror", g_mirror); }
+    else if (c == 4) button(L"fx:reset");
+    else if (c == 5) button(L"straight");
+    else if (c == 6) nudge();
+    else if (c == 7) enqueue(L"privacy toggle --via tray");
+    else if (c >= 10 && c <= 13) button(L"zoom:" + std::to_wstring(zs[c - 10]));
+    InvalidateRect(w, NULL, FALSE);
+}
+
 /* ---------- window ---------- */
 static LRESULT CALLBACK wndproc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
+    if (g_taskbar_created && m == g_taskbar_created) { /* explorer restarted: put the icon back */
+        g_tray_added = false;
+        tray_apply(g_tray);
+        return 0;
+    }
     switch (m) {
     case WM_CREATE: g_wnd = w; return 0;
+    case WM_APP_REOPEN: window_show(); return 0;
+    case WM_APP_TRAY:
+        if (LOWORD(lp) == WM_LBUTTONUP) {
+            if (g_tray_dbl) g_tray_dbl = false;
+            else SetTimer(w, TIMER_TRAYCLICK, GetDoubleClickTime(), NULL);
+        } else if (LOWORD(lp) == WM_LBUTTONDBLCLK) {
+            KillTimer(w, TIMER_TRAYCLICK);
+            g_tray_dbl = true;
+            mini_close();
+            window_show();
+        } else if (LOWORD(lp) == WM_RBUTTONUP || LOWORD(lp) == WM_CONTEXTMENU) {
+            KillTimer(w, TIMER_TRAYCLICK);
+            mini_close();
+            if (GetKeyState(VK_SHIFT) < 0) tray_full_menu(w);
+            else tray_fav_menu(w);
+            InvalidateRect(w, NULL, FALSE);
+        }
+        return 0;
+    case WM_CLOSE:
+        if (g_tray_added) { window_hide(); return 0; } /* the tray icon reopens it */
+        DestroyWindow(w);
+        return 0;
     case WM_DPICHANGED: {
         g_scale = HIWORD(wp) / 96.0;
         make_fonts();
@@ -1193,7 +2142,11 @@ static LRESULT CALLBACK wndproc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
         return 0;
     }
     case WM_APP_FRAME:
-    case WM_APP_PREVIEW: InvalidateRect(w, NULL, FALSE); return 0;
+    case WM_APP_PREVIEW:
+        InvalidateRect(w, NULL, FALSE);
+        if (g_mini) InvalidateRect(g_mini, NULL, FALSE);
+        return 0;
+    case WM_APP_MINICLOSE: mini_close(); return 0;
     case WM_APP_LINE: {
         std::wstring *s = (std::wstring *)lp;
         set_msg(*s, wp != 0);
@@ -1254,9 +2207,35 @@ static LRESULT CALLBACK wndproc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
         InvalidateRect(w, NULL, FALSE);
         return 0;
     }
-    case WM_TIMER:
-        if (wp == TIMER_DEBOUNCE) { KillTimer(w, TIMER_DEBOUNCE); flush_pending(); }
+    case WM_HOTKEY:
+        if (wp == 1) enqueue(L"privacy toggle --via hotkey");
         return 0;
+    case WM_APP_X:
+        x_msg(wp, lp);
+        return 0;
+    case WM_TIMER:
+        if (wp == TIMER_X) { x_tick(); return 0; }
+        if (wp == TIMER_TRAYCLICK) { KillTimer(w, TIMER_TRAYCLICK); mini_open(); return 0; }
+        if (wp == TIMER_DEBOUNCE) { KillTimer(w, TIMER_DEBOUNCE); flush_pending(); }
+        if (wp == TIMER_SHAKE) {
+            if (GetTickCount64() >= g_shake_until) KillTimer(w, TIMER_SHAKE);
+            InvalidateRect(w, NULL, FALSE);
+        }
+        return 0;
+    case WM_APP_UPDATE:
+        if (wp == 1) {
+            set_msg(L"Kiyo Studio " + g_latest + L" is out (you have v" BUNDLE_VERSION L"). Opening the releases page.");
+            if (lp) ShellExecuteW(w, L"open", L"https://github.com/maumoya/Kiyo-Studio-WIN/releases/latest", NULL, NULL, SW_SHOWNORMAL);
+            else set_msg(L"Kiyo Studio " + g_latest + L" is out (you have v" BUNDLE_VERSION L"): APP > CHECK FOR UPDATES opens it.");
+        } else if (lp) set_msg(wp == 0 ? L"You have the newest release (v" BUNDLE_VERSION L")." : L"Could not reach GitHub to check for updates.", wp != 0);
+        InvalidateRect(w, NULL, FALSE);
+        return 0;
+    case WM_COPYDATA: {
+        const COPYDATASTRUCT *cd = (const COPYDATASTRUCT *)lp;
+        if (cd && cd->dwData == 0x4B59 && cd->cbData >= sizeof(wchar_t))
+            open_link(std::wstring((const wchar_t *)cd->lpData, cd->cbData / sizeof(wchar_t) - 1));
+        return TRUE;
+    }
     case WM_MOUSEMOVE: {
         POINT p = {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
         g_mouse = p;
@@ -1272,6 +2251,7 @@ static LRESULT CALLBACK wndproc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
     }
     case WM_MOUSELEAVE: g_mouse = {-1, -1}; InvalidateRect(w, NULL, FALSE); return 0;
     case WM_LBUTTONDOWN: click({GET_X_LPARAM(lp), GET_Y_LPARAM(lp)}); return 0;
+    case WM_RBUTTONUP: if (!g_terms_open) pin_menu_at(w, {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)}); return 0;
     case WM_LBUTTONUP:
         if (g_drag >= 0) { g_drag = -1; g_drag_ctl.clear(); ReleaseCapture(); InvalidateRect(w, NULL, FALSE); }
         return 0;
@@ -1287,8 +2267,11 @@ static LRESULT CALLBACK wndproc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
         return 0;
     }
     case WM_DESTROY:
+        mini_close();
+        tray_apply(false);
         g_quit = true;
         g_jcv.notify_all();
+        x_quit();
         preview_stop();
         PostQuitMessage(0);
         return 0;
@@ -1328,8 +2311,35 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmd, int show) {
         if (f) { fwprintf(f, L"%ls terms %d\n", APP_VERSION, g_terms_version); fclose(f); }
         return g_terms.find(L"Terms version") != std::wstring::npos ? 0 : 1;
     }
+    /* one Kiyo Studio at a time: a second launch shows the first one's window, even when its tray icon is off */
+    HANDLE one = CreateMutexW(NULL, TRUE, L"Local\\KiyoStudioOneInstance");
+    if (one && GetLastError() == ERROR_ALREADY_EXISTS) {
+        HWND o = FindWindowW(L"KiyoStudio", NULL);
+        if (o) {
+            DWORD pid = 0;
+            GetWindowThreadProcessId(o, &pid);
+            AllowSetForegroundWindow(pid);
+            const wchar_t *lk = cmd ? wcsstr(cmd, L"kiyostudio://") : NULL;
+            if (lk) {
+                std::wstring s = lk;
+                COPYDATASTRUCT cd = {0x4B59, (DWORD)((s.size() + 1) * sizeof(wchar_t)), (PVOID)s.c_str()};
+                DWORD_PTR r = 0;
+                SendMessageTimeoutW(o, WM_COPYDATA, 0, (LPARAM)&cd, SMTO_ABORTIFHUNG, 3000, &r);
+            } else PostMessageW(o, WM_APP_REOPEN, 0, 0);
+        }
+        return 0;
+    }
+    bool background = cmd && wcsstr(cmd, L"--background");
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    g_tray = reg_get(L"TrayIcon", 1) != 0;
+    g_startup = startup_get();
+    g_taskbar_created = RegisterWindowMessageW(L"TaskbarCreated");
     g_mirror = reg_get(L"Mirror", 1) != 0;
+    g_fast = reg_get(L"Quality", 0) == 1;
+    g_update_daily = reg_get(L"UpdateDaily", 1) != 0;
+    link_register(path);
+    fx_load();
+    x_load();
     DWORD cam = reg_get(L"Camera", 0xFFFFFFFF);
     g_pick = cam == 0xFFFFFFFF ? -1 : (int)cam;
     scan_profiles();
@@ -1338,7 +2348,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmd, int show) {
     wc.lpfnWndProc = wndproc;
     wc.hInstance = inst;
     wc.hCursor = LoadCursor(NULL, IDC_ARROW);
-    wc.hIcon = LoadIcon(NULL, IDI_APPLICATION);
+    wc.hIcon = (HICON)LoadImageW(inst, MAKEINTRESOURCEW(1), IMAGE_ICON, GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON), LR_DEFAULTCOLOR);
     wc.lpszClassName = L"KiyoStudio";
     RegisterClassW(&wc);
     HDC sd = GetDC(NULL);
@@ -1347,6 +2357,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmd, int show) {
     make_fonts();
     HWND w = CreateWindowExW(0, wc.lpszClassName, L"Kiyo Studio", WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT, S(1320), S(820), NULL, NULL, inst, NULL);
     if (!w) return 1;
+    /* the small icon (title bar, Alt+Tab) drawn from its own 16/20/24 px image, not shrunk from the big one */
+    SendMessageW(w, WM_SETICON, ICON_SMALL, (LPARAM)LoadImageW(inst, MAKEINTRESOURCEW(1), IMAGE_ICON, GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_DEFAULTCOLOR));
     UINT dpi = GetDpiForWindow(w);
     if (dpi && dpi / 96.0 != g_scale) {
         g_scale = dpi / 96.0;
@@ -1360,7 +2372,10 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmd, int show) {
         SetAttr set = (SetAttr)(void *)GetProcAddress(dwm, "DwmSetWindowAttribute");
         if (set) set(w, 20, &dark, sizeof dark);
     }
-    ShowWindow(w, show);
+    tray_apply(g_tray);
+    /* --background (the startup entry): stay in the tray; with the icon off, start minimized on the taskbar */
+    if (background) ShowWindow(w, g_tray_added ? SW_HIDE : SW_SHOWMINNOACTIVE);
+    else ShowWindow(w, show);
     UpdateWindow(w);
 
     g_worker = std::thread(worker_loop);
@@ -1373,8 +2388,16 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmd, int show) {
     }
     g_terms_open = reg_get(L"TermsAccepted", 0) < (DWORD)g_terms_version;
     refresh();
+    if (g_update_daily) { /* once a day */
+        FILETIME ft;
+        GetSystemTimeAsFileTime(&ft);
+        DWORD day = (DWORD)((((ULONGLONG)ft.dwHighDateTime << 32) | ft.dwLowDateTime) / 864000000000ULL);
+        if (reg_get(L"UpdateDay", 0) != day) { reg_put(L"UpdateDay", day); update_check(false); }
+    }
+    if (const wchar_t *lk = cmd ? wcsstr(cmd, L"kiyostudio://") : NULL) open_link(lk);
     if (!g_terms_open) set_msg(L"Reading the camera\x2026");
     else set_msg(L"Read and accept the terms to start.");
+    x_start();
 
     MSG msg;
     while (GetMessageW(&msg, NULL, 0, 0)) {
