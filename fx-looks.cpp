@@ -351,7 +351,7 @@ void blit(FxImg img, const unsigned char *sp, int sw, int sh, double ax, double 
 /* Maps a face canvas (or a body canvas) onto the picture so it turns and scales with the head. */
 void place(FxImg img, const std::vector<unsigned char> &px, int sw, int sh, const FxFace &f, bool body) {
     double k = body ? KB : K, u0 = body ? BU0 : U0, v0 = body ? BV0 : V0;
-    blit(img, px.data(), sw, sh, u0 * k / sw, v0 * k / sh, f.eyeMid(), sw * f.unit() / k, body ? f.angle() * 0.3 : f.angle());
+    blit(img, px.data(), sw, sh, u0 * k / sw, v0 * k / sh, f.eyeMid(), (double)sw * f.unit() / k, body ? f.angle() * 0.3 : f.angle());
 }
 
 // MARK: characters (original designs only)

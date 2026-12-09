@@ -1407,8 +1407,8 @@ void fxe_render(FxEngine *e, unsigned char *bgra, int w, int h, const FxSettings
     FxImg img{bgra, w, h};
     static const bool prof = GetEnvironmentVariableA("FX_PROF", nullptr, 0) > 0;
     double pt0 = now_s(), ptl = pt0;
-    char pbuf[256]; int pn = 0;
-    auto lap = [&](const char *nm) { if (!prof) return; double n2 = now_s(); pn += snprintf(pbuf + pn, sizeof pbuf - pn > 0 ? sizeof pbuf - pn : 0, " %s %.1f", nm, (n2 - ptl) * 1000); ptl = n2; };
+    char pbuf[256] = ""; int pn = 0;
+    auto lap = [&](const char *nm) { if (!prof) return; double n2 = now_s(); if (pn < (int)sizeof pbuf) { int k = snprintf(pbuf + pn, sizeof pbuf - (size_t)pn, " %s %.1f", nm, (n2 - ptl) * 1000); if (k > 0) pn = std::min(pn + k, (int)sizeof pbuf); } ptl = n2; };
     bool faceLive = e->hasFace && tick - e->faceSeen < 1000;
     bool maskLive = e->maskSeen && tick - e->maskSeen < 1500;
     std::vector<FxFace> faces;
