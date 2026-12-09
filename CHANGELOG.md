@@ -5,6 +5,17 @@
 - Docs: README now matches the Mac look, with 6 real-output pictures (was 3) rendered from captured `kiyoctl` output (`assets/make-term.py`), and a new TERMS.md.
 - Website: new Windows page (`docs/index.html`) in the Mac look, with real-output pictures, linked from the README.
 
+## 0.5.0 and Kiyo Studio 0.2.0 - 2026-12-05
+
+- kiyoctl: new `info`, `models`, `fov wide|medium|narrow`, `pantilt`, `zoom-preset 1-5`, `autoexpose`, `autowb`.
+- Studio: sharpen slider, studio and neon lighting, polaroid and hearts frames, nudge (sound and shake), effect chips
+  on the preview, Fast 720p / Best 1080p quality.
+- Studio: tray icon and menu (mirror, no effects, nudge, straight, zoom), with a setting to hide it.
+- Studio: backups on SAVE (20 kept, newest 3 with RESTORE), TEST IN BROWSER, update check through GitHub with a daily
+  switch, `kiyostudio://` links.
+- Icons in the exe, window, taskbar and tray; Task Manager shows "Kiyo Studio".
+- Parity audit against the Mac feature list: 32 of 48 portable features (was 13).
+
 ## Kiyo Studio 0.1.0 - 2026-12-05
 
 - New `kiyo-studio.exe`: the Mac Studio window on Windows (Win32, GDI and Media Foundation; no extra libraries).

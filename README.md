@@ -78,6 +78,7 @@ virtual camera with effects.
 
 | Version | What you get |
 |---|---|
+| 0.5.0 / Studio 0.2.0 | **Closer to the Mac**: `kiyoctl info`, `models`, `fov`, `pantilt`, `zoom-preset`, `autoexpose`, `autowb`; Studio gets sharpen, lighting looks, frames, nudge, Fast/Best quality, a tray icon and menu, backups with RESTORE, a real update check and `kiyostudio://` links. Tested live on the MSI with a Razer Kiyo |
 | Studio 0.1.0 | **Kiyo Studio window** (`kiyo-studio.exe`): the Mac Studio window on Windows, with live preview, controls, presets, straight, autofocus, profiles and the terms screen. Terms version 2 covers it |
 | 0.4.1 | **Glare-aware autofocus**: `kiyo-sharp` leaves out blown-out spots (lamps, windows, a ring light's reflection) and the 2 pixels around them, so autofocus and `straight` lock on your subject, not the glare. On a drawn scene with glare, the old score peaked on the glare; the new one peaks on the subject, 55x above the glare stop (`test_sharp.exe`, in CI). Live on the MSI with the ring light on: 2 of 3 landings, the same as before (no regression) |
 | 0.4.0 | First Windows version: `list`, `show`, `get`, `set`, `focus`, `straight`, `autofocus`, `preset`, `save`, `load`, `watch`; signed release zip with SLSA provenance; parsers fuzzed |
