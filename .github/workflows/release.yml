@@ -1,6 +1,7 @@
 # Release: on a version tag (v*), build kiyoctl.exe, kiyo-sharp.exe and kiyo-studio.exe on Windows, publish them as a zip
-# and a signed SLSA build provenance file (*.intoto.jsonl, a Sigstore bundle) next to it, so anyone can
-# check the zip was built here, from that tag: gh attestation verify <zip> -R maumoya/Kiyo-Studio-WIN
+# and as a per-user setup exe (Inno Setup, installer/kiyo-studio.iss), each with a signed SLSA build provenance file
+# (*.intoto.jsonl, a Sigstore bundle) next to it, so anyone can check either was built here, from that tag:
+# gh attestation verify <zip or setup exe> -R maumoya/Kiyo-Studio-WIN
 name: Release
 
 on:
@@ -33,12 +34,24 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: Compress-Archive -Path kiyoctl.exe, kiyo-sharp.exe, kiyo-studio.exe, kiyo-vcam.dll, install-vcam.ps1, uninstall-vcam.ps1, tools\fetch-models.ps1, tools\onnxfix.exe, README.md, LICENSE, NOTICE, SECURITY.md -DestinationPath "kiyoctl-$env:TAG-windows.zip"
 
+      - name: Setup exe (Inno Setup 6.7.4, pinned by SHA-256; version from version.h)
+        shell: pwsh
+        env:
+          TAG: ${{ github.ref_name }}
+        run: ./tools/build-installer.ps1 -Name "kiyo-studio-$env:TAG-windows-setup"
+
+      - name: Setup exe test (silent install and uninstall)
+        shell: pwsh
+        env:
+          TAG: ${{ github.ref_name }}
+        run: ./tools/test-installer.ps1 -Setup "./kiyo-studio-$env:TAG-windows-setup.exe"; if ($LASTEXITCODE -ne 0) { throw "installer test failed" }
+
       - name: SHA256SUMS (for kiyoctl verify)
         shell: pwsh
         env:
           TAG: ${{ github.ref_name }}
         run: |
-          $files = 'kiyoctl.exe', 'kiyo-sharp.exe', 'kiyo-studio.exe', 'kiyo-vcam.dll', 'install-vcam.ps1', 'uninstall-vcam.ps1', 'README.md', 'LICENSE', 'NOTICE', 'SECURITY.md', "kiyoctl-$env:TAG-windows.zip"
+          $files = 'kiyoctl.exe', 'kiyo-sharp.exe', 'kiyo-studio.exe', 'kiyo-vcam.dll', 'install-vcam.ps1', 'uninstall-vcam.ps1', 'README.md', 'LICENSE', 'NOTICE', 'SECURITY.md', "kiyoctl-$env:TAG-windows.zip", "kiyo-studio-$env:TAG-windows-setup.exe"
           $files | ForEach-Object { "$((Get-FileHash -Algorithm SHA256 $_).Hash.ToLower())  $_" } | Set-Content -Encoding ascii SHA256SUMS
           Get-Content SHA256SUMS
 
@@ -48,12 +61,20 @@ jobs:
         with:
           subject-path: kiyoctl-${{ github.ref_name }}-windows.zip
 
+      - name: Signed SLSA provenance (setup exe)
+        id: attest_setup
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: kiyo-studio-${{ github.ref_name }}-windows-setup.exe
+
       - name: Create release
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
           BUNDLE: ${{ steps.attest.outputs.bundle-path }}
+          SETUP_BUNDLE: ${{ steps.attest_setup.outputs.bundle-path }}
         run: |
           cp "$BUNDLE" "kiyoctl-${TAG}-windows.intoto.jsonl"
-          gh release create "$TAG" "kiyoctl-${TAG}-windows.zip" "kiyoctl-${TAG}-windows.intoto.jsonl" SHA256SUMS --verify-tag --title "$TAG" --generate-notes
+          cp "$SETUP_BUNDLE" "kiyo-studio-${TAG}-windows-setup.intoto.jsonl"
+          gh release create "$TAG" "kiyo-studio-${TAG}-windows-setup.exe" "kiyo-studio-${TAG}-windows-setup.intoto.jsonl" "kiyoctl-${TAG}-windows.zip" "kiyoctl-${TAG}-windows.intoto.jsonl" SHA256SUMS --verify-tag --title "$TAG" --generate-notes
