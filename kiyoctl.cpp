@@ -1775,7 +1775,7 @@ static int cmd_guard_selftest(const char *dir_in) {
 }
 
 /* Check the files of an installed Kiyo Studio against a release's SHA256SUMS ("<sha256>  <file>" per line). The
-   zip's own line is skipped (it is the download, not a file here). */
+   zip's and the setup exe's own lines are skipped (they are downloads, not files here). */
 static int cmd_verify(int argc, char **argv) {
     if (argc < 1) { fprintf(stderr, "kiyoctl: verify takes: <SHA256SUMS> [folder]\n"); return 2; }
     char dir[MAX_PATH];
@@ -1796,6 +1796,7 @@ static int cmd_verify(int argc, char **argv) {
         name += 2;
         size_t nl = strlen(name);
         if (nl > 4 && !_stricmp(name + nl - 4, ".zip")) continue;
+        if (nl > 10 && !_stricmp(name + nl - 10, "-setup.exe")) continue; /* the setup exe is a download too */
         if (strstr(name, "..") || strpbrk(name, ":\\/")) continue; /* only plain names in this folder */
         char path[MAX_PATH * 2], got[65];
         snprintf(path, sizeof path, "%s\\%s", dir, name);

@@ -8,7 +8,7 @@ permissions: read-all
 jobs:
   windows:
     runs-on: windows-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     permissions:
       contents: read
     steps:
@@ -58,3 +58,9 @@ jobs:
           $v = Get-Content kiyo-studio.version -Raw
           if ($v -notmatch '^0\.6\.3 terms 2') { throw "unexpected version line: $v" }
           Write-Output $v
+      - name: setup exe (Inno Setup 6.7.4, pinned by SHA-256; version from version.h)
+        shell: pwsh
+        run: ./tools/build-installer.ps1 -Name kiyo-studio-ci-windows-setup
+      - name: setup exe test (silent install, files, Installed apps, Start, verify; silent uninstall, all gone)
+        shell: pwsh
+        run: ./tools/test-installer.ps1 -Setup ./kiyo-studio-ci-windows-setup.exe; if ($LASTEXITCODE -ne 0) { throw "installer test failed" }

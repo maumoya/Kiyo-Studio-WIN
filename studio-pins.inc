@@ -419,7 +419,16 @@ static void app_register(const std::wstring &exe) {
         sz(L"Publisher", L"Mauricio Alonso Moya Tapia");
         sz(L"DisplayIcon", exe + L",0");
         sz(L"InstallLocation", dir);
-        sz(L"UninstallString", L"\"" + exe + L"\" --uninstall");
+        /* installed by the setup exe (installer/kiyo-studio.iss): Uninstall runs its uninstaller, which removes the
+           files too; a copy from the zip runs UNINSTALL ALL. Inno writes no row of its own, so there is one. */
+        std::wstring unins = dir + L"\\unins000.exe";
+        if (GetFileAttributesW(unins.c_str()) != INVALID_FILE_ATTRIBUTES) {
+            sz(L"UninstallString", L"\"" + unins + L"\"");
+            sz(L"QuietUninstallString", L"\"" + unins + L"\" /SILENT");
+        } else {
+            sz(L"UninstallString", L"\"" + exe + L"\" --uninstall");
+            RegDeleteValueW(k, L"QuietUninstallString");
+        }
         sz(L"URLInfoAbout", L"https://github.com/maumoya/Kiyo-Studio-WIN");
         dw(L"EstimatedSize", (DWORD)(dir_bytes(dir, 0) / 1024)); /* KB, as Windows reads it */
         dw(L"NoModify", 1);
@@ -492,14 +501,16 @@ static bool inst_button(const std::wstring &id) {
                              L"This turns off Start with Windows, removes the kiyostudio:// links, the tray icon, "
                              L"the Installed apps entry and the Start menu shortcut, "
                              L"uninstalls the virtual camera (Windows asks for an administrator) and quits. "
-                             L"The app folder opens so you can delete it.\n\nYour settings and profiles stay.";
+                             L"The app folder opens so you can delete it (installed with the setup exe: its uninstaller opens and removes it).\n\nYour settings and profiles stay.";
         if (MessageBoxW(g_wnd, ask, L"Kiyo Studio", MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) != IDYES) { set_msg(L"Cancelled: nothing changed."); return true; }
         if (g_startup) { startup_set(false); g_startup = false; }
         link_remove();
         app_unregister();
         if (vcam_installed()) vcam_admin(false);
         tray_apply(false);
-        ShellExecuteW(NULL, L"open", exe_dir().c_str(), NULL, NULL, SW_SHOWNORMAL);
+        std::wstring unins = exe_dir() + L"\\unins000.exe"; /* installed by the setup exe: its uninstaller removes the files */
+        if (GetFileAttributesW(unins.c_str()) != INVALID_FILE_ATTRIBUTES) ShellExecuteW(NULL, L"open", unins.c_str(), NULL, NULL, SW_SHOWNORMAL);
+        else ShellExecuteW(NULL, L"open", exe_dir().c_str(), NULL, NULL, SW_SHOWNORMAL);
         DestroyWindow(g_wnd);
         return true;
     }
