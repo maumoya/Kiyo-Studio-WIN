@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Kiyo Studio 0.6.3: listed in Settings > Apps > Installed apps and in Start, the way KiyoDriver sits in /Applications
+  on the Mac. Every start (or `kiyo-studio.exe --register`) writes `HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\KiyoStudio`
+  (DisplayName, DisplayVersion from `version.h` via `APP_VERSION`, Publisher, DisplayIcon, InstallLocation, EstimatedSize, NoModify=1,
+  NoRepair=1, UninstallString = `kiyo-studio.exe --uninstall`, which opens UNINSTALL ALL) and
+  `Start Menu\Programs\Kiyo Studio.lnk`; no admin. UNINSTALL ALL removes both; a rerun rewrites the same key and
+  shortcut. APP > Installed parts gets an "Installed apps and Start" row. Before / after: listed in Installed apps
+  no → yes; Start menu entry no → yes; `test.ps1` checks without a camera 1 → 6.
 - Version resource fix: `kiyo-studio.exe` FileVersion / ProductVersion 0.5.0 → 0.6.3 (Explorer > Properties now matches
   the app); `kiyoctl.exe` FileVersion 0.5.0 → 0.6.0 (matches `kiyoctl --version`); `kiyo-sharp.exe` and `kiyo-vcam.dll`
   ProductVersion 0.5.0 → 0.6.3. New `version.h` is the single source for the four `.rc` files, `APP_VERSION` and

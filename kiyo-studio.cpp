@@ -53,6 +53,7 @@
 #pragma comment(lib, "mfuuid.lib")
 #pragma comment(lib, "winmm.lib")
 #pragma comment(lib, "winhttp.lib")
+#pragma comment(lib, "uuid.lib")
 
 #include "version.h"
 #define KIYO_WIDE2(s) L##s
@@ -73,6 +74,7 @@
 #define TIMER_TRAYCLICK 5 /* one tray click waits a double-click time, then opens the mini popup */
 #define TIMER_MINI 6      /* the mini popup repaints its preview */
 #define WM_APP_MINICLOSE (WM_APP + 10)
+#define WM_APP_UNINSTALL (WM_APP + 11) /* "kiyo-studio.exe --uninstall" (Settings > Installed apps > Uninstall) */
 #define WM_APP_UPDATE (WM_APP + 9)  /* wp: 1 newer release, 0 up to date, 2 failed; lp: manual check */
 #define BUNDLE_VERSION L"0.5.0"    /* the release tag this build belongs to */
 
@@ -2134,6 +2136,7 @@ static LRESULT CALLBACK wndproc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
     switch (m) {
     case WM_CREATE: g_wnd = w; return 0;
     case WM_APP_REOPEN: window_show(); return 0;
+    case WM_APP_UNINSTALL: window_show(); inst_button(L"inst:all"); return 0;
     case WM_APP_TRAY:
         if (LOWORD(lp) == WM_LBUTTONUP) {
             if (g_tray_dbl) g_tray_dbl = false;
@@ -2363,6 +2366,9 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmd, int show) {
         if (f) { fwprintf(f, L"%ls terms %d\n", APP_VERSION, g_terms_version); fclose(f); }
         return g_terms.find(L"Terms version") != std::wstring::npos ? 0 : 1;
     }
+    /* --register: list this copy in Installed apps and Start, then exit (scripts and test.ps1; a normal start does it too) */
+    if (cmd && wcsstr(cmd, L"--register")) { app_register(path); return 0; }
+    bool uninstall = cmd && wcsstr(cmd, L"--uninstall");
     /* one Kiyo Studio at a time: a second launch shows the first one's window, even when its tray icon is off */
     HANDLE one = CreateMutexW(NULL, TRUE, L"Local\\KiyoStudioOneInstance");
     if (one && GetLastError() == ERROR_ALREADY_EXISTS) {
@@ -2372,7 +2378,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmd, int show) {
             GetWindowThreadProcessId(o, &pid);
             AllowSetForegroundWindow(pid);
             const wchar_t *lk = cmd ? wcsstr(cmd, L"kiyostudio://") : NULL;
-            if (lk) {
+            if (uninstall) PostMessageW(o, WM_APP_UNINSTALL, 0, 0);
+            else if (lk) {
                 std::wstring s = lk;
                 COPYDATASTRUCT cd = {0x4B59, (DWORD)((s.size() + 1) * sizeof(wchar_t)), (PVOID)s.c_str()};
                 DWORD_PTR r = 0;
@@ -2390,6 +2397,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmd, int show) {
     g_fast = reg_get(L"Quality", 0) == 1;
     g_update_daily = reg_get(L"UpdateDaily", 1) != 0;
     link_register(path);
+    app_register(path);
     fx_load();
     x_load();
     DWORD cam = reg_get(L"Camera", 0xFFFFFFFF);
@@ -2450,6 +2458,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmd, int show) {
     if (!g_terms_open) set_msg(L"Reading the camera\x2026");
     else set_msg(L"Read and accept the terms to start.");
     x_start();
+    if (uninstall) PostMessageW(w, WM_APP_UNINSTALL, 0, 0);
 
     MSG msg;
     while (GetMessageW(&msg, NULL, 0, 0)) {
