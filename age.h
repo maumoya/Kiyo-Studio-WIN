@@ -12,17 +12,17 @@
 #include "mp.h"
 #include "age-weights.h"
 
-enum { AGE_SIDE = 64, AGE_CELL = 8, AGE_BINS = 9, AGE_GRID = 4 };
+static const int AGE_SIDE = 64, AGE_CELL = 8, AGE_BINS = 9, AGE_GRID = 4;
 /* Key mesh points: face oval, brows, eye corners and lids, nose, lips, cheeks. */
 static const int AGE_PTS[] = {10, 338, 297, 332, 284, 251, 389, 356, 454, 323, 361, 288, 397, 365, 379, 378, 400,
     377, 152, 148, 176, 149, 150, 136, 172, 58, 132, 93, 234, 127, 162, 21, 54, 103, 67, 109, 70, 63, 105, 66, 107,
     336, 296, 334, 293, 300, 33, 133, 159, 145, 263, 362, 386, 374, 1, 4, 98, 327, 168, 6, 61, 291, 0, 17, 13, 14,
     50, 280, 205, 425, 118, 347};
-enum { AGE_NPTS = (int)(sizeof AGE_PTS / sizeof *AGE_PTS),
-       AGE_GEO = AGE_NPTS * 2,
-       AGE_HOG = (AGE_SIDE / AGE_CELL) * (AGE_SIDE / AGE_CELL) * AGE_BINS,
-       AGE_TEX = AGE_GRID * AGE_GRID * 2,
-       AGE_N = AGE_GEO + AGE_HOG + AGE_TEX };
+static const int AGE_NPTS = (int)(sizeof AGE_PTS / sizeof *AGE_PTS),
+                 AGE_GEO = AGE_NPTS * 2,
+                 AGE_HOG = (AGE_SIDE / AGE_CELL) * (AGE_SIDE / AGE_CELL) * AGE_BINS,
+                 AGE_TEX = AGE_GRID * AGE_GRID * 2,
+                 AGE_N = AGE_GEO + AGE_HOG + AGE_TEX;
 
 /* bgra: top-down, stride w*4. pts: the 468 mesh points in pixels of this picture (y down). out: AGE_N numbers.
  * Returns false when the face is too small or the crop is flat. */
@@ -122,8 +122,10 @@ static inline bool age_features_mesh(const unsigned char *bgra, int w, int h, co
 }
 
 /* Years from the features, 1..90; -1 when no weights were fitted for this feature set. */
+/* True once extras/age-bench has fitted age-weights.h for this feature set. */
+static inline bool age_fitted() { return AGE_FIT_N == AGE_N; }
 static inline double age_years(const float *f) {
-    if (AGE_FIT_N != AGE_N) return -1;
+    if (!age_fitted()) return -1;
     double y = AGE_BIAS;
     for (int i = 0; i < AGE_N; i++) y += (f[i] - AGE_MEAN[i]) / AGE_SCALE[i] * AGE_W[i];
     return y < 1 ? 1 : (y > 90 ? 90 : y);

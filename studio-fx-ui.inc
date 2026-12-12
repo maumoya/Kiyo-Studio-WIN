@@ -237,9 +237,10 @@ static void tab_style(Flow &f) {
         card(f, [&s](Flow &in) { chip_row(in, SV_N, NK(SV_N), key_index(SV_K, s.skinView), L"fxsv:"); });
         section(f, L"Skin metrics", s.skinMetrics ? L"on" : L"off");
         card(f, [&s, &st](Flow &in) {
-            switch_row(in, L"Skin metrics", L"Cosmetic estimates of texture, lines and redness.", s.skinMetrics, L"fx:metrics");
+            switch_row(in, L"Skin metrics", L"Cosmetic estimates of texture, lines, redness and LOOK AGE.", s.skinMetrics, L"fx:metrics");
             if (s.skinMetrics) para(in, st.skin.empty() ? L"Waiting for a face\x2026" : st.skin, C_NEON, f_mono);
             para(in, L"Cosmetic estimates only, from the picture's light. Not medical advice and never a diagnosis.", C_SECOND, f_small);
+            para(in, L"LOOK AGE: a rough guess for fun, not a measurement and not a diagnosis.", C_SECOND, f_small);
         });
     }
     para(f, fx_mp_note(), C_SECOND, f_small);

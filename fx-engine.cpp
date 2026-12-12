@@ -6,6 +6,7 @@
  * Coordinates as on the Mac: picture pixels with y up (see fx-int.h). The ML thread (fxe_ml) and the capture thread
  * (fxe_render) share the engine under its lock. */
 #include "fx-int.h"
+#include "age.h"
 #include <array>
 #include <chrono>
 #include <cstdio>
@@ -687,7 +688,7 @@ struct FxEngine {
     bool earInit = false;
     double shakeUntil = -1;
     // skin metrics
-    double texture = -1, wrinkles = 0, acne = 0;
+    double texture = -1, wrinkles = 0, acne = 0, lookAge = -1;
     std::wstring skinText;
     FxLooks *looks = looks_new();
 };
@@ -1166,7 +1167,7 @@ double highPass(FxImg img, const std::vector<std::array<int, 4>> &rects, int mod
     return cnt ? sum / (double)cnt : -1;
 }
 
-void measureSkin(FxEngine &e, FxImg img, const FxFace &f) {
+void measureSkin(FxEngine &e, FxImg img, const FxFace &f, const double crop[4]) {
     double unit = f.unit(), r = unit * 0.28;
     auto box = [&](double u, double v, double s) {
         P2 c = f.at((float)u, (float)v);
@@ -1189,8 +1190,21 @@ void measureSkin(FxEngine &e, FxImg img, const FxFace &f) {
         e.wrinkles = 0.8 * e.wrinkles + 0.2 * wr;
         e.acne = 0.8 * e.acne + 0.2 * ac;
     }
+    /* LOOK AGE (age.h): mesh in picture pixels, rows top down, then the fitted read-out; for fun only. */
+    if (age_fitted()) {
+        float pts[468][2], feat[AGE_N];
+        for (int i = 0; i < 468; i++) {
+            pts[i][0] = (float)((e.face.p[i].x - crop[0]) / crop[2] * img.w);
+            pts[i][1] = (float)((e.face.p[i].y - crop[1]) / crop[3] * img.h);
+        }
+        if (age_features(img.px, img.w, img.h, pts, feat)) {
+            double a = age_years(feat);
+            e.lookAge = e.lookAge < 0 ? a : 0.8 * e.lookAge + 0.2 * a;
+        }
+    }
     e.skinText = L"texture " + std::to_wstring((int)std::lround(e.texture)) + L" \u00B7 lines " +
                  std::to_wstring((int)std::lround(e.wrinkles)) + L" \u00B7 redness " + std::to_wstring((int)std::lround(e.acne));
+    if (e.lookAge > 0) e.skinText += L" \u00B7 look age " + std::to_wstring((int)std::lround(e.lookAge));
 }
 
 // MARK: background
@@ -1417,10 +1431,11 @@ void fxe_render(FxEngine *e, unsigned char *bgra, int w, int h, const FxSettings
 
     // skin metrics on the raw frame
     if (S.skinMetrics) {
-        if (!faces.empty() && e->frameNo % 15 == 0) measureSkin(*e, img, faces[0]);
+        if (!faces.empty() && e->frameNo % 15 == 0) measureSkin(*e, img, faces[0], crop);
     } else {
         e->skinText.clear();
         e->texture = -1;
+        e->lookAge = -1;
     }
     lap("metrics");
     // eye contact
