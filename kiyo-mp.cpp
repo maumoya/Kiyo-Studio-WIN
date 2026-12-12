@@ -298,6 +298,8 @@ int mp_init(const wchar_t *dir) {
 
 const wchar_t *mp_why() { return g_why.c_str(); }
 
+void mp_reset() { std::lock_guard<std::mutex> lk(g_mx); g_track = false; }
+
 void mp_times(float *f, float *hd, float *m) { *f = g_ms[0]; *hd = g_ms[1]; *m = g_ms[2]; }
 
 int mp_face(const unsigned char *px, int w, int h, MpFace *out) {
