@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- LOOK AGE on Windows, with no new model file (`age.h`, `age-weights.h`): features from the face mesh
+  (`face_landmark_detector.onnx`, already admitted) plus HOG and fine-detail texture of a level 64 px face crop
+  (752 numbers), and a ridge read-out fitted on the FairFace train split (78,392 faces with a face found, lambda 10).
+  It shows as "look age N" under Skin metrics, smoothed, with the line "a rough guess for fun, not a measurement and
+  not a diagnosis". New `extras/age-bench` (extract / fit / eval, same bins and report as the Mac's). The FairFace data
+  was checked against the 2026-12-02 admission hashes, used once on the MSI, and deleted. `test_fx` now requires a
+  look age of 1..90 in the skin-metrics case. Before / after: video effects 10 of 11 → 11 of 11; FairFace val MAE
+  12.77 y (constant guess) → 9.75 y (adults 20+: 9.84 → 9.10; Mac 7.45 / 7.20); face found on 90.3% of val.
+
 - Setup exe: new `installer/kiyo-studio.iss` (Inno Setup 6.7.4, pinned by SHA-256 in `tools/build-installer.ps1`,
   version from `version.h`), per user with no admin, Start menu shortcut, uninstaller that also runs
   `uninstall-vcam.ps1` when the camera is installed and removes the Installed apps row, Run key and `kiyostudio://`

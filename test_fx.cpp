@@ -140,7 +140,12 @@ int wmain(int argc, wchar_t **argv) {
         double pct = 100.0 * diff / ((size_t)w * h);
         FxStatus st = fxe_status(e);
         bool changed = c.name == "plain" ? pct < 0.01 : pct > 0.05;
-        if (c.name == "skinmetrics") changed = !st.skin.empty();
+        if (c.name == "skinmetrics") {
+            /* LOOK AGE rides on skin metrics: a fitted read-out must give a whole number of years in 1..90. */
+            size_t at = st.skin.find(L"look age ");
+            int years = at == std::wstring::npos ? -1 : _wtoi(st.skin.c_str() + at + 9);
+            changed = !st.skin.empty() && years >= 1 && years <= 90;
+        }
         if (!changed) fails++;
         if (avg > worst) { worst = avg; worstName = c.name; }
         wprintf(L"%-22S %s first %6.2f ms avg %6.2f ms changed %5.1f%% gesture %S %s\n", c.name.c_str(), changed ? L"ok  " : L"FAIL",
