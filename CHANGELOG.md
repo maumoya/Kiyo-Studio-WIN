@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- `test_fx` "eyes": the check measured eye contact against the whole frame (more than 0.05% of pixels changed), but
+  the effect only warps two small ellipses around the eyes. On `assets/studio-win-live.jpg` (small, smiling face, eye
+  distance 65 px) it worked, irises lifted about 2 px, 361 pixels changed, yet that is 0.043% of the frame, so it failed
+  on `main` as well as after LOOK AGE. The check now scales with the face: changed pixels must be at least 2% of the eye
+  distance squared (84 here). With eye strength 0 it still fails. Code changed: test only (`eyeContact` unchanged).
+  Before / after: `test_fx` 26 of 27 → 27 of 27 on `studio-win-live.jpg`, 27 of 27 on `studio-win-fx.jpg`;
+  `test.ps1` 56 ok / 0 failed (MSI).
+
 - Header: `INSTALL` → `INSTALL CAMERA`, `REMOVE` → `REMOVE CAMERA` (ids `vcam:install` / `vcam:uninstall` unchanged),
   because the old labels read like installing the app. New header `CHECK FOR UPDATES` button runs the existing `updates`
   action; the APP tab button stays. If the row would cover the camera and GAMER chips, CHECK FOR UPDATES drops out of the
