@@ -90,6 +90,9 @@ int wmain(int argc, wchar_t **argv) {
     float fx = 0, fy = 0;
     for (auto &p : ml.face.p) { fx += p.x; fy += p.y; }
     fx /= 468; fy /= 468;
+    /* Eye contact only moves pixels inside two small ellipses around the eyes, so its yardstick is the face, not the
+     * frame: a small or smiling face can pass the effect with well under 0.05% of a 1280-wide frame changed. */
+    const double eyeUnit = fx_face_from_mesh(ml.face, w, h, crop).unit();
 
     std::vector<Case> cases;
     auto bgCase = [&](const char *bg, const char *scene) {
@@ -140,6 +143,7 @@ int wmain(int argc, wchar_t **argv) {
         double pct = 100.0 * diff / ((size_t)w * h);
         FxStatus st = fxe_status(e);
         bool changed = c.name == "plain" ? pct < 0.01 : pct > 0.05;
+        if (c.name == "eyes") changed = (double)diff >= 0.02 * eyeUnit * eyeUnit;  /* 2% of one eye distance squared */
         if (c.name == "skinmetrics") {
             /* LOOK AGE rides on skin metrics: a fitted read-out must give a whole number of years in 1..90. */
             size_t at = st.skin.find(L"look age ");
