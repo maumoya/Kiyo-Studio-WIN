@@ -2,7 +2,7 @@
 
 Every feature ships on both. This page says where each feature stands on Windows.
 
-**Score: 48 of 48 portable features, 5 of 5 virtual camera features, 10 of 11 video effects (was 1 of 9 ML features; LOOK AGE is the one left), 6 of 6 anti-glare features from Mac 874b994 (was 0 of 6).** Tested live on
+**Score: 48 of 48 portable features, 5 of 5 virtual camera features, 11 of 11 video effects (was 10 of 11; LOOK AGE added with no new model file), 6 of 6 anti-glare features from Mac 874b994 (was 0 of 6).** Tested live on
 the MSI with a Razer Kiyo, 2026-12-06. Two rows are built but could not be fully tested live (marked below).
 
 ## kiyoctl commands
@@ -80,7 +80,7 @@ the virtual camera both get it. Tested live on the MSI with the Kiyo, 2026-12-06
 | Try-on looks: characters, tones, hair and colour, outfits, skin views | yes | yes (Studio 0.5.0) | face mesh and person mask |
 | Skin metrics (texture, lines, redness; cosmetic, never a diagnosis) | yes | yes (Studio 0.5.0) | |
 | CHECK tab | yes | yes (Studio 0.5.0) | self-test: pulse and texture math pass; window grab 13.7 ms a frame |
-| LOOK AGE | yes | no | follow-up: needs an age model, which has not been admitted |
+| LOOK AGE | yes | yes | no new model: a ridge read-out on the face mesh points plus face-crop texture, fitted on FairFace train (78,392 faces). FairFace val error: Win 9.75 years (adults 20+: 9.10), Mac 7.5 years (7.20); a constant guess is 12.77. Built and checked in `test_fx`; numbers from `extras/age-bench` |
 
 ## Speed with effects on
 

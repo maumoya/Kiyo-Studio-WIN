@@ -20,5 +20,7 @@ const wchar_t *mp_why();
 int mp_face(const unsigned char *bgra, int w, int h, MpFace *out);
 int mp_hands(const unsigned char *bgra, int w, int h, MpHand *out, int max);
 int mp_mask(const unsigned char *bgra, int w, int h, unsigned char *mask /* MP_MASK*MP_MASK, 255 = person */);
+/* Forget the tracked face, so the next mp_face looks again (one still picture after another). */
+void mp_reset();
 /* Last inference times in ms (face, hands, mask), for the measured report. */
 void mp_times(float *face, float *hands, float *mask);
