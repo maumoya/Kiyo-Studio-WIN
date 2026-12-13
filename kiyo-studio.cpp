@@ -1699,7 +1699,8 @@ static void paint(HDC d, RECT c) {
     draw_logo(d, S(28), top / 2, S(11));
     text(d, L"KIYO STUDIO", {S(48), 0, S(200), top}, f_title, C_TEXT);
     bool cam_ok = !g_ctl.empty();
-    /* the Mac's header: the Kiyo Pro camera chip, then ARRANGE, INSTALL, REMOVE and UNINSTALL ALL (the version is on APP) */
+    /* the header: the Kiyo Pro camera chip, then CHECK FOR UPDATES, ARRANGE, INSTALL CAMERA, REMOVE CAMERA and UNINSTALL ALL
+       (the camera buttons say CAMERA: they add or remove the virtual camera, not the app) */
     static ULONGLONG vc_at;
     static bool vc_on;
     if (!vc_at || GetTickCount64() - vc_at > 2000) { vc_at = GetTickCount64(); vc_on = vcam_installed(); }
@@ -1711,12 +1712,19 @@ static void paint(HDC d, RECT c) {
     gamer_chip(d, pr.right + S(10), top);
     {
         struct HB { const wchar_t *l, *id; COLORREF c; bool en; };
-        HB hb[] = {{g_pins_arrange ? L"DONE" : L"ARRANGE", L"pins:arrange", g_pins_arrange ? C_NEON : C_SECOND, true},
-                   {L"INSTALL", L"vcam:install", C_NEON, !vc_on},
-                   {L"REMOVE", L"vcam:uninstall", C_DANGER, vc_on},
+        HB hb[] = {{L"CHECK FOR UPDATES", L"updates", C_NEON, true},
+                   {g_pins_arrange ? L"DONE" : L"ARRANGE", L"pins:arrange", g_pins_arrange ? C_NEON : C_SECOND, true},
+                   {L"INSTALL CAMERA", L"vcam:install", C_NEON, !vc_on},
+                   {L"REMOVE CAMERA", L"vcam:uninstall", C_DANGER, vc_on},
                    {L"UNINSTALL ALL", L"inst:all", C_DANGER, true}};
+        const int n = 5;
+        /* narrow window: drop CHECK FOR UPDATES (it stays on APP), then shorten the camera labels, so nothing covers the chips */
+        int first = 0, room = c.right - S(16) - (g_gm_chip.right + S(12));
+        auto row_w = [&](int from) { int w = 0; for (int i = from; i < n; i++) w += button_w(d, hb[i].l) + (i > from ? S(8) : 0); return w; };
+        if (row_w(0) > room) first = 1;
+        if (row_w(first) > room) { hb[2].l = L"INSTALL"; hb[3].l = L"REMOVE"; }
         int bx = c.right - S(16);
-        for (int i = 3; i >= 0; i--) {
+        for (int i = n - 1; i >= first; i--) {
             int bw = button_w(d, hb[i].l);
             outline_button(d, {bx - bw, top / 2 - S(14), bx, top / 2 + S(14)}, hb[i].l, hb[i].c, hb[i].en, hb[i].id);
             bx -= bw + S(8);

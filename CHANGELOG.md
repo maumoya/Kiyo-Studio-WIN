@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Header: `INSTALL` → `INSTALL CAMERA`, `REMOVE` → `REMOVE CAMERA` (ids `vcam:install` / `vcam:uninstall` unchanged),
+  because the old labels read like installing the app. New header `CHECK FOR UPDATES` button runs the existing `updates`
+  action; the APP tab button stays. If the row would cover the camera and GAMER chips, CHECK FOR UPDATES drops out of the
+  header first, then the camera labels shorten. Before / after: header buttons 4 → 5; all fit at the 1000 px minimum width
+  (150%, MSI); `test.ps1` 56 ok / 0 failed.
+
 - LOOK AGE on Windows, with no new model file (`age.h`, `age-weights.h`): features from the face mesh
   (`face_landmark_detector.onnx`, already admitted) plus HOG and fine-detail texture of a level 64 px face crop
   (752 numbers), and a ridge read-out fitted on the FairFace train split (78,392 faces with a face found, lambda 10).
